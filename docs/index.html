@@ -1,0 +1,1040 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f1e8">
+  <title>词宠伴侣 · WordPet</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f1e8;
+      --card: #fffcf6;
+      --ink: #292b23;
+      --muted: #616556;
+      --line: #dcd7ca;
+      --green: #3c5e47;
+      --soft: #e5ecdf;
+      --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --serif: "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; color: var(--ink); background: var(--paper); font: 15px/1.65 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    h1, h2, h3, p { margin: 0; }
+    a { color: var(--green); text-underline-offset: .22em; }
+    :focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+    .wrap { width: min(100% - 44px, 1100px); margin-inline: auto; }
+    .top { border-bottom: 1px solid var(--line); }
+    .top .wrap, .foot, .heading, .actions, .connection, .brand { display: flex; align-items: center; }
+    .top .wrap { min-height: 69px; justify-content: space-between; gap: 12px; }
+    .brand { gap: 11px; color: var(--ink); text-decoration: none; font-weight: 750; }
+    .mark { width: 28px; height: 28px; background: var(--green); display: grid; place-items: center; }
+    .mark svg { width: 16px; height: 16px; fill: var(--card); }
+    .connection { gap: 12px; }
+    .state { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; font-size: 12px; }
+    .state::before { content: ""; display: block; width: 7px; height: 7px; background: #8a897d; }
+    .state[data-online="true"]::before { background: var(--green); box-shadow: 0 0 0 3px var(--soft); }
+    button, input, textarea { font: inherit; }
+    button, .button {
+      min-height: 40px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 5px;
+      background: var(--card); color: var(--ink); text-decoration: none; cursor: pointer; font-weight: 650;
+    }
+    button:hover:not(:disabled), .button:hover { border-color: var(--green); }
+    button:disabled { opacity: .54; cursor: default; }
+    .primary { background: var(--green); border-color: var(--green); color: var(--card); }
+    .primary:hover:not(:disabled) { background: #304b38; }
+    .hero { padding-block: 36px 26px; }
+    .hero h1 { font: 750 clamp(36px, 6vw, 58px)/1.12 var(--serif); letter-spacing: -.04em; }
+    .hero p { margin-top: 10px; color: var(--muted); }
+    .tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 22px; }
+    .tab { background: none; border: 0; border-bottom: 2px solid transparent; color: var(--muted); border-radius: 0; padding: 9px 0; }
+    .tab[aria-selected="true"] { color: var(--green); border-color: var(--green); }
+    .notice { padding: 10px 14px; margin-bottom: 16px; background: var(--soft); color: var(--green); border-left: 3px solid var(--green); }
+    .notice[data-error="true"] { color: #804538; background: #f2e5db; border-color: #804538; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr); gap: 16px; }
+    .card { padding: 23px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); min-width: 0; }
+    .full { grid-column: 1 / -1; }
+    .heading { justify-content: space-between; gap: 10px; margin-bottom: 17px; flex-wrap: wrap; }
+    h2 { font: 750 24px/1.25 var(--serif); }
+    h3 { font-size: 16px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .num { font: 650 17px/1.3 var(--mono); font-variant-numeric: tabular-nums; }
+    .pet-header { display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 18px; }
+    .habitat { position: relative; height: 106px; background: var(--soft); border-radius: 5px; overflow: hidden; display: grid; place-items: center; }
+    .habitat::before { content: ""; position: absolute; inset: 0; background-image: radial-gradient(#79907935 1px, transparent 1px); background-size: 8px 8px; }
+    .habitat canvas { position: relative; width: 120px; height: 90px; image-rendering: pixelated; }
+    .pet-stage { font: 740 26px/1.25 var(--serif); }
+    .pet-branch { color: var(--green); font-weight: 650; margin: 5px 0; }
+    .vitals { margin-block: 17px; display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+    .vitals label { display: flex; justify-content: space-between; gap: 4px; font-size: 13px; }
+    progress { display: block; width: 100%; height: 7px; border: 0; border-radius: 3px; accent-color: var(--green); background: var(--soft); overflow: hidden; }
+    progress::-webkit-progress-bar { background: var(--soft); }
+    progress::-webkit-progress-value { background: var(--green); }
+    progress::-moz-progress-bar { background: var(--green); }
+    .vitals progress { margin-top: 6px; }
+    .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 11px; border-top: 1px solid var(--line); padding-top: 13px; }
+    .stats span { display: block; }
+    .stats .num { margin-top: 3px; }
+    .metric { background: var(--soft); color: var(--green); padding: 4px 9px; border-radius: 4px; white-space: nowrap; }
+    .chart { display: block; width: 100%; height: auto; margin: 0 auto; max-width: 480px; }
+    .chart text { fill: var(--muted); font: 10px var(--mono); text-anchor: middle; }
+    .chart line { stroke: var(--line); }
+    .chart rect { fill: var(--green); }
+    .chart rect.empty { fill: var(--line); }
+    .activity { display: grid; gap: 5px; grid-template-columns: repeat(30, minmax(0, 1fr)); }
+    .activity span { aspect-ratio: 1; border: 1px solid var(--line); border-radius: 3px; background: var(--paper); }
+    .activity [data-level="1"] { background: #c8d8c4; border-color: #c8d8c4; }
+    .activity [data-level="2"] { background: #8da78d; border-color: #8da78d; }
+    .activity [data-level="3"] { background: #5d7d62; border-color: #5d7d62; }
+    .activity [data-level="4"] { background: var(--green); border-color: var(--green); }
+    .activity-caption { display: flex; justify-content: space-between; margin-top: 7px; }
+    .actions { flex-wrap: wrap; gap: 8px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    th { background: var(--soft); font-weight: 650; white-space: nowrap; }
+    td:first-child:not([colspan]), td:nth-child(n+3) { font-family: var(--mono); }
+    tr:last-child td { border-bottom: 0; }
+    td[colspan] { padding-block: 32px; text-align: center; color: var(--muted); }
+    .form { display: grid; gap: 11px; margin-top: 15px; }
+    .form label { font-weight: 650; }
+    input, textarea { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 5px; color: var(--ink); background: #fffefa; }
+    textarea { min-height: 210px; resize: vertical; font: 14px/1.6 var(--mono); }
+    .pack-side p, .help p { margin-bottom: 14px; }
+    .pack-side .actions { margin-top: 14px; }
+    .pack-side progress { margin-top: 18px; }
+    #uploadDetail { min-height: 1.65em; margin-top: 6px; }
+    .danger { color: #804538; }
+    .help h3 { margin-bottom: 6px; }
+    .help p:last-child { margin-bottom: 0; }
+    .foot { justify-content: space-between; color: var(--muted); gap: 14px; border-top: 1px solid var(--line); margin-top: 28px; min-height: 57px; font-size: 12px; }
+    @media (max-width: 760px) {
+      .grid { grid-template-columns: minmax(0, 1fr); }
+      .foot { margin-top: 22px; }
+    }
+    @media (max-width: 520px) {
+      .wrap { width: calc(100% - 28px); }
+      .top .wrap { min-height: 61px; }
+      .connection { gap: 7px; }
+      .connection button { padding-inline: 8px; font-size: 13px; }
+      .hero { padding-block: 28px 17px; }
+      .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-bottom: 15px; }
+      .tab { font-size: 14px; }
+      .card { padding: 16px; }
+      .pet-header { grid-template-columns: 118px minmax(0, 1fr); gap: 12px; }
+      .activity { grid-template-columns: repeat(15, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="./" aria-label="词宠伴侣首页">
+        <span class="mark" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M1 1h2v2h6V1h2v4h1v5h-2v1H2v-1H0V5h1zm2 5v2h2V6zm4 0v2h2V6z" fill-rule="evenodd"/></svg></span>
+        WordPet
+      </a>
+      <div class="connection">
+        <span id="connectionState" class="state" role="status">未连接</span>
+        <button class="primary" id="connect">连接掌机</button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="hero">
+      <h1>词宠伴侣</h1>
+      <p id="connectionHelp">连接掌机，查看学习记录、同步时间或导入自定义词库。</p>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="伴侣页面">
+      <button class="tab" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview">总览与对时</button>
+      <button class="tab" id="tab-weak" role="tab" aria-selected="false" aria-controls="weak" tabindex="-1">薄弱词</button>
+      <button class="tab" id="tab-packs" role="tab" aria-selected="false" aria-controls="packs" tabindex="-1">自定义词库</button>
+      <button class="tab" id="tab-firmware" role="tab" aria-selected="false" aria-controls="firmware" tabindex="-1">关于与升级</button>
+    </nav>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section class="grid" id="overview" role="tabpanel" aria-labelledby="tab-overview">
+      <article class="card">
+        <div class="heading">
+          <h2>宠物小屋</h2>
+          <button data-device id="sync" disabled>一键同步时间</button>
+        </div>
+        <div class="pet-header">
+          <div class="habitat"><canvas id="petArt" width="40" height="30" aria-hidden="true"></canvas></div>
+          <div>
+            <p id="stage" class="pet-stage">等待连接</p>
+            <p id="branch" class="pet-branch">进化分支 · —</p>
+            <p id="studyDay" class="muted">学习日 · —</p>
+          </div>
+        </div>
+        <div class="vitals">
+          <div><label for="hunger">饥饿值 <span id="hungerValue">—</span></label><progress id="hunger" max="100" value="0"></progress></div>
+          <div><label for="mood">心情 <span id="moodValue">—</span></label><progress id="mood" max="100" value="0"></progress></div>
+        </div>
+        <div class="stats">
+          <div><span class="muted">鱼干</span><span class="num" id="fish">—</span></div>
+          <div><span class="muted">Boss 胜场</span><span class="num" id="bossWins">—</span></div>
+          <div><span class="muted">驯服词怪</span><span class="num" id="monstersTamed">—</span></div>
+          <div><span class="muted">室温</span><span class="num" id="tempC">—</span></div>
+          <div><span class="muted">光照 ADC</span><span class="num" id="lightAdc">—</span></div>
+          <div><span class="muted">待复习</span><span class="num" id="dueCount">—</span></div>
+        </div>
+      </article>
+      <article class="card">
+        <div class="heading"><h2>词盒分布</h2><span class="metric muted" id="accuracy">正确率 —</span></div>
+        <svg class="chart" id="chart" viewBox="0 0 352 165" role="img" aria-label="Leitner 词盒 0 至 7 分布"></svg>
+        <p class="muted">0 盒为未学词。词盒越高，复习间隔越长。</p>
+      </article>
+      <article class="card full">
+        <div class="heading"><h2>近 30 天学习</h2><span class="muted" id="activeDays">等待学习记录</span></div>
+        <div class="activity" id="activity" role="list" aria-label="每日答题量"></div>
+        <div class="activity-caption muted"><span>29 天前</span><span>今天</span></div>
+      </article>
+    </section>
+    <section id="weak" role="tabpanel" aria-labelledby="tab-weak" hidden>
+      <article class="card">
+        <div class="heading"><h2>薄弱词 · 前 20</h2><button data-device id="export" class="primary" disabled>导出学习报告 CSV</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">单词</th><th scope="col">释义</th><th scope="col">词盒</th><th scope="col">错题次数</th></tr></thead>
+            <tbody id="weakRows"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+    <section class="grid" id="packs" role="tabpanel" aria-labelledby="tab-packs" hidden>
+      <article class="card">
+        <div class="heading"><h2>制作词库</h2></div>
+        <p class="muted">粘贴 4–1000 行 CSV。每行依次填写英文、词性、简短释义和完整释义。含逗号的字段用双引号包住。</p>
+        <form id="packForm" class="form">
+          <label for="packName">词库名称</label>
+          <input id="packName" placeholder="我的词库" maxlength="23" required>
+          <label for="packCsv">词条 CSV</label>
+          <textarea id="packCsv" spellcheck="false" required placeholder="en,pos,cnShort,cnFull&#10;apple,n.,苹果,一种水果"></textarea>
+          <div class="actions">
+            <button type="submit" class="primary" data-device id="upload" disabled>导入到掌机</button>
+            <button type="button" id="downloadPack">下载 .wpk</button>
+          </div>
+        </form>
+      </article>
+      <article class="card pack-side">
+        <div class="heading"><h2>示例词库</h2></div>
+        <p class="muted">点选示例即可填入表单。</p>
+        <div class="actions" id="sampleButtons"></div>
+        <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
+        <h3>掌机词库</h3>
+        <p class="muted" id="activePack">当前词库 · 等待连接</p>
+        <div class="actions">
+          <button data-device data-pack="0" disabled>使用内置600词</button>
+          <button data-device data-pack="1" disabled>使用自定义词库</button>
+          <button data-device id="deletePack" class="danger" disabled>删除自定义词库</button>
+        </div>
+        <progress id="uploadProgress" aria-label="词库上传进度" max="1" value="0"></progress>
+        <p id="uploadDetail" class="muted" aria-live="polite"></p>
+      </article>
+    </section>
+    <section class="grid" id="firmware" role="tabpanel" aria-labelledby="tab-firmware" hidden>
+      <article class="card help">
+        <div class="heading"><h2>固件与升级</h2></div>
+        <p>当前固件 <strong class="num" id="firmwareVersion">—</strong></p>
+        <p class="muted">升级前可先导出学习报告。查看项目发布页和仓库中的刷写说明。</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/Dora321/esp32-wordpet">GitHub 仓库</a>
+          <a class="button" href="https://github.com/Dora321/esp32-wordpet/releases">固件发布页</a>
+        </div>
+      </article>
+      <article class="card help">
+        <div class="heading"><h2>连接帮助</h2></div>
+        <h3>USB-C 数据线</h3>
+        <p class="muted">电脑用 Chrome 或 Edge 打开伴侣页，连接数据线后点「连接掌机」。串口占用时请关闭 Arduino IDE、Thonny 或其他串口监视器。</p>
+        <h3>掌机 Wi-Fi</h3>
+        <p class="muted">在掌机开启家长模式，加入 WordPet-XXXX Wi-Fi，再用浏览器打开 http://192.168.4.1。iPhone、iPad 和 Safari 请用此方式。</p>
+      </article>
+    </section>
+    <footer class="foot"><span>WordPet · 词宠伴侣</span><span id="syncStamp">尚未同步时间</span></footer>
+  </main>
+  <script>
+    "use strict";
+
+    const byId = id => document.getElementById(id);
+    const encoder = new TextEncoder();
+    const httpMode = location.hostname === "192.168.4.1" ||
+      new URLSearchParams(location.search).get("mode") === "http";
+    const appleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const serialAvailable = "serial" in navigator && !appleMobile;
+
+    class LinkError extends Error {}
+    class DeviceError extends Error {
+      constructor(code) {
+        const messages = {
+          crc: "校验失败", seq: "分块序号错误", state: "上传会话已结束",
+          size: "词库大小不符", args: "参数无效", fs: "掌机存储写入失败",
+          pack: "词库未通过掌机验证", select: "找不到词库或无法切换",
+          delete: "找不到词库或无法删除", cmd: "当前固件不支持此指令",
+          unsupported: "当前固件未启用这项功能"
+        };
+        super(messages[code] || "掌机返回错误（" + code + "）");
+        this.code = code;
+      }
+    }
+
+    function checked(reply) {
+      if (reply?.ok === false) throw new DeviceError(reply.err || "unknown");
+      if (reply?.ok !== true) throw new LinkError("掌机回复格式有误，请检查固件版本。");
+      return reply;
+    }
+
+    class HttpTransport {
+      async connect() { return this.request("PING"); }
+      async close() {}
+
+      async request(cmd, args = {}, timeout = 5500) {
+        const info = cmd === "INFO";
+        return checked(await this.fetch(
+          info ? "/api/info" : "/api/cmd",
+          info ? {} : {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cmd, ...args })
+          },
+          timeout
+        ));
+      }
+
+      async exportCsv() { return this.fetch("/api/export.csv", {}, 30000, true); }
+
+      async fetch(path, options, timeout, csv = false) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+          const response = await fetch(path, { ...options, signal: controller.signal, cache: "no-store" });
+          if (csv && response.ok) return await response.text();
+          const reply = await response.json();
+          if (!response.ok) {
+            checked(reply);
+            throw new LinkError("掌机 Wi-Fi 返回 HTTP " + response.status + "。");
+          }
+          return reply;
+        } catch (error) {
+          if (error instanceof DeviceError || error instanceof LinkError) throw error;
+          throw new LinkError("无法读取掌机 Wi-Fi，请确认仍连接 WordPet-XXXX。");
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    }
+
+    class SerialTransport {
+      constructor(onDrop) {
+        this.onDrop = onDrop;
+        this.port = null;
+        this.reader = null;
+        this.pending = null;
+        this.closed = false;
+      }
+
+      async connect() {
+        this.port = await navigator.serial.requestPort();
+        await this.port.open({ baudRate: 115200 });
+        await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+        this.reader = this.port.readable.getReader();
+        this.reading = this.readLines(this.reader);
+        try {
+          return await this.request("PING", {}, 2200);
+        } catch (error) {
+          if (!(error instanceof LinkError) || !this.reader) throw error;
+          // Opening the port can briefly restart some USB bridges.
+          return this.request("PING");
+        }
+      }
+
+      async close() {
+        this.closed = true;
+        this.settle(new LinkError("USB 已断开。"));
+        await this.reader?.cancel().catch(() => {});
+        await this.reading;
+        await this.port?.close().catch(() => {});
+      }
+
+      async request(cmd, args = {}, timeout = 5500) {
+        return checked(await this.exchange(cmd, args, timeout));
+      }
+
+      async exportCsv() { return this.exchange("EXPORT_CSV", {}, 30000); }
+
+      exchange(cmd, args, timeout) {
+        if (this.closed || !this.port?.writable) throw new LinkError("USB 已断开。");
+        if (this.pending) throw new LinkError("串口正在处理上一条指令。");
+        return new Promise((resolve, reject) => {
+          const request = { cmd, args, resolve, reject, csv: null };
+          request.timer = setTimeout(() => {
+            this.settle(new LinkError("掌机回复超时。"));
+            if (cmd !== "PACK_CHUNK" && cmd !== "PING") this.onDrop("USB 回复超时，请重新连接掌机。");
+          }, timeout);
+          this.pending = request;
+          this.write(cmd, args).catch(() => {
+            if (this.pending === request) this.settle(new LinkError("无法写入 USB 串口。"));
+            this.onDrop("USB 串口已断开。");
+          });
+        });
+      }
+
+      async write(cmd, args) {
+        const writer = this.port.writable.getWriter();
+        try {
+          await writer.write(encoder.encode("@WP " + JSON.stringify({ cmd, ...args }) + "\n"));
+        } finally {
+          writer.releaseLock();
+        }
+      }
+
+      settle(error, value) {
+        const request = this.pending;
+        if (!request) return;
+        this.pending = null;
+        clearTimeout(request.timer);
+        if (error) request.reject(error);
+        else request.resolve(value);
+      }
+
+      async readLines(reader) {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        try {
+          while (!this.closed) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let end;
+            while ((end = buffer.indexOf("\n")) !== -1) {
+              this.onLine(buffer.slice(0, end).replace(/\r$/, ""));
+              buffer = buffer.slice(end + 1);
+            }
+            if (buffer.length > 32768) throw new LinkError("串口数据超出预期大小。");
+          }
+        } catch (error) {
+          this.settle(new LinkError(error.message || "无法读取 USB 串口。"));
+        } finally {
+          reader.releaseLock();
+          this.reader = null;
+          if (!this.closed) {
+            this.settle(new LinkError("USB 串口已断开。"));
+            this.onDrop("USB 串口已断开。");
+          }
+        }
+      }
+
+      onLine(line) {
+        const request = this.pending;
+        if (!request) return;
+        if (request.cmd === "EXPORT_CSV") {
+          if (line === "END_CSV") {
+            if (request.csv) this.settle(null, request.csv.join("\r\n") + "\r\n");
+            else this.settle(new LinkError("掌机未返回 CSV 标题。"));
+          } else if (request.csv) {
+            request.csv.push(line);
+          } else if (/^\uFEFF?en,pos,cnShort,box,lapses,dueDay$/.test(line)) {
+            request.csv = [line];
+          }
+          return;
+        }
+        if (!line.startsWith("@WP ")) return;
+        let reply;
+        try { reply = JSON.parse(line.slice(4)); } catch { return; }
+        if (reply?.ok === false) {
+          this.settle(null, reply);
+          return;
+        }
+        // A delayed ACK from a retried chunk must never acknowledge a later command.
+        if (request.cmd === "PACK_CHUNK" ? reply?.seq !== request.args.seq : reply?.seq !== undefined) return;
+        // Ignore a delayed handshake reply after the connection has moved on.
+        if (request.cmd !== "PING" && reply?.proto !== undefined) return;
+        if (reply?.ok === true) this.settle(null, reply);
+      }
+    }
+
+    let transport = null;
+    let busy = false;
+    let info = null;
+    let refreshTimer;
+    const deviceControls = document.querySelectorAll("[data-device]");
+
+    function notice(message = "", error = false) {
+      const el = byId("notice");
+      el.textContent = message;
+      el.dataset.error = error;
+      el.hidden = !message;
+    }
+
+    function updateControls() {
+      const online = Boolean(transport && info);
+      byId("connectionState").textContent = online ? (httpMode ? "Wi-Fi 已连接" : "USB 已连接") : "未连接";
+      byId("connectionState").dataset.online = online;
+      byId("connect").textContent = online ? "断开" : (httpMode ? "连接 Wi-Fi 掌机" : "连接掌机");
+      byId("connect").disabled = busy || (!httpMode && !serialAvailable);
+      for (const control of deviceControls) control.disabled = busy || !online;
+    }
+
+    async function dispose(link) {
+      if (transport !== link) return;
+      clearTimeout(refreshTimer);
+      transport = null;
+      info = null;
+      render(null);
+      byId("firmwareVersion").textContent = "—";
+      byId("uploadProgress").value = 0;
+      byId("uploadDetail").textContent = "";
+      updateControls();
+      await link.close();
+    }
+
+    async function refresh(link) {
+      const result = await link.request("INFO");
+      if (!result.snapshot || !Array.isArray(result.boxCounts)) throw new LinkError("掌机未返回学习数据。");
+      if (link === transport) {
+        info = result;
+        render(info);
+      }
+    }
+
+    function scheduleRefresh() {
+      clearTimeout(refreshTimer);
+      if (!transport || !info) return;
+      refreshTimer = setTimeout(async () => {
+        if (busy || document.hidden) {
+          scheduleRefresh();
+          return;
+        }
+        const link = transport;
+        busy = true;
+        updateControls();
+        try {
+          await refresh(link);
+        } catch (error) {
+          await dispose(link);
+          notice(error.message, true);
+        } finally {
+          busy = false;
+          updateControls();
+          scheduleRefresh();
+        }
+      }, 7000);
+    }
+
+    async function syncTime(link) {
+      await link.request("SYNC_TIME", {
+        epoch: Math.floor(Date.now() / 1000),
+        tzMin: -new Date().getTimezoneOffset()
+      });
+    }
+
+    async function toggleConnection() {
+      if (busy) return;
+      busy = true;
+      notice();
+      updateControls();
+      let link = transport;
+      try {
+        if (link) {
+          await dispose(link);
+          return;
+        }
+        link = httpMode ? new HttpTransport() : new SerialTransport(message => {
+          if (transport !== link || !info) return;
+          void dispose(link);
+          notice(message, true);
+        });
+        transport = link;
+        const hello = await link.connect();
+        if (hello.proto !== 1) throw new LinkError("掌机协议版本不匹配，请检查固件版本。");
+        await syncTime(link);
+        await refresh(link);
+        byId("firmwareVersion").textContent = hello.fw || "—";
+        notice("已连接掌机并同步时间。");
+      } catch (error) {
+        await dispose(link);
+        if (!httpMode && error.name === "NotFoundError") return;
+        const hint = !httpMode && !(error instanceof DeviceError)
+          ? " 若串口被占用，请关闭 Arduino IDE、Thonny 或其他串口监视器。"
+          : "";
+        notice((error instanceof LinkError || error instanceof DeviceError ? error.message :
+          httpMode ? "无法连接掌机 Wi-Fi。" : "无法打开 USB 串口。") + hint, true);
+      } finally {
+        busy = false;
+        updateControls();
+        scheduleRefresh();
+      }
+    }
+
+    async function deviceAction(action) {
+      if (busy || !transport || !info) return;
+      const link = transport;
+      busy = true;
+      notice();
+      updateControls();
+      try {
+        await action(link);
+      } catch (error) {
+        notice(error.message, true);
+      } finally {
+        busy = false;
+        updateControls();
+        scheduleRefresh();
+      }
+    }
+
+    function drawPetCard(stage, branch) {
+      const ctx = byId("petArt").getContext("2d");
+      if (!ctx) return;
+      const ink = "#333529", leaf = "#59725b", cream = "#fff9e8";
+      const put = (x, y, w, h, color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w, h);
+      };
+      ctx.clearRect(0, 0, 40, 30);
+      put(4, 25, 32, 2, "#bac9b3");
+      put(6, 27, 28, 1, "#cbd7c2");
+      put(6, 19, 1, 5, leaf);
+      put(4, 18, 2, 2, leaf);
+      put(7, 16, 2, 3, leaf);
+      put(33, 20, 1, 5, leaf);
+      put(34, 19, 2, 2, leaf);
+      if (stage === 0) {
+        put(17, 8, 6, 1, ink);
+        put(15, 9, 10, 2, ink);
+        put(13, 11, 14, 12, ink);
+        put(15, 23, 10, 2, ink);
+        put(15, 12, 10, 10, cream);
+        put(17, 10, 6, 2, cream);
+        put(18, 15, 1, 2, ink);
+        put(22, 15, 1, 2, ink);
+        put(19, 19, 2, 1, "#c6a784");
+        return;
+      }
+      const pixels = [
+        "..##.........##..", ".#++#.......#++#.", ".#+o+#######++o#.", ".#+++++++++++++#.",
+        "#+++++++++++++++#", "#++++##+++##++++#", "#++++##+++##++++#", "#+++o+++o+++o+++#",
+        ".#+++++#++#++++#.", "..##++++##+++##..", "..#+++++++++++#..", ".#+++#+##+#+++#..",
+        ".#+++#+##+#+++#..", "..###.####.###..."
+      ];
+      put(27, 17, 5, 5, ink);
+      put(30, 14, 3, 6, ink);
+      put(30, 15, 2, 4, "#dabb94");
+      put(28, 18, 3, 3, "#dabb94");
+      const colors = { "#": ink, "+": cream, o: "#c9927d" };
+      pixels.forEach((row, y) => [...row].forEach((pixel, x) => {
+        if (colors[pixel]) put(11 + x, 11 + y, 1, 1, colors[pixel]);
+      }));
+      if (stage >= 2) {
+        if (branch === 2) {
+          put(21, 5, 4, 2, "#c18c44");
+          put(19, 7, 5, 2, "#c18c44");
+          put(18, 9, 4, 2, "#c18c44");
+        } else if (branch === 3) {
+          put(17, 20, 6, 3, leaf);
+          put(18, 23, 4, 1, leaf);
+          put(19, 21, 2, 1, cream);
+        } else {
+          put(15, 9, 10, 2, leaf);
+          put(13, 10, 14, 1, leaf);
+          put(17, 17, 7, 1, leaf);
+        }
+      }
+      put(7, 11, 3, 1, leaf);
+      put(8, 10, 1, 3, leaf);
+      put(31, 8, 3, 1, leaf);
+      put(32, 7, 1, 3, leaf);
+    }
+
+    function svgNode(name, attributes, content) {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      if (content !== undefined) node.textContent = content;
+      return node;
+    }
+
+    function renderChart(counts) {
+      const chart = byId("chart");
+      const values = Array.from({ length: 8 }, (_, index) => Number(counts?.[index]) || 0);
+      const max = Math.max(1, ...values);
+      const base = 132;
+      const content = [];
+      for (const y of [30, 64, 98, base]) {
+        content.push(svgNode("line", { x1: 10, x2: 342, y1: y, y2: y }));
+      }
+      for (let index = 0; index < values.length; index++) {
+        const x = 14 + index * 42;
+        const count = values[index];
+        const height = Math.max(2, count / max * 98);
+        const bar = svgNode("rect", { x, y: base - height, width: 30, height, rx: 2, class: count ? "" : "empty" });
+        bar.append(svgNode("title", {}, index + " 盒 · " + (counts ? count + " 词" : "等待数据")));
+        content.push(bar, svgNode("text", { x: x + 15, y: base - height - 5 }, counts ? count : "—"));
+        content.push(svgNode("text", { x: x + 15, y: 151 }, index));
+      }
+      chart.setAttribute("aria-label", counts ? "Leitner 词盒 0 至 7 分布：" + values.join("、") : "词盒分布暂未读取");
+      chart.replaceChildren(...content);
+    }
+
+    function localDay(date) {
+      return date.getFullYear() + "/" + (date.getMonth() + 1) + "/" + date.getDate();
+    }
+
+    function renderActivity(logs, studyDay) {
+      const today = new Date();
+      const countsByDate = new Map();
+      const countsByStudyDay = new Map();
+      for (const log of logs || []) {
+        const map = log.epoch ? countsByDate : countsByStudyDay;
+        const key = log.epoch ? localDay(new Date(log.epoch * 1000)) : log.studyDay;
+        map.set(key, (map.get(key) || 0) + log.answered);
+      }
+      const blocks = [];
+      let active = 0;
+      for (let offset = 29; offset >= 0; offset--) {
+        const date = new Date(today);
+        date.setDate(today.getDate() - offset);
+        const day = localDay(date);
+        const count = countsByDate.get(day) ?? countsByStudyDay.get(studyDay - offset) ?? 0;
+        if (count) active++;
+        const cell = document.createElement("span");
+        cell.dataset.level = count === 0 ? 0 : count < 5 ? 1 : count < 10 ? 2 : count < 20 ? 3 : 4;
+        cell.title = day + (logs ? " · 答题 " + count + " 次" : " · 等待数据");
+        cell.setAttribute("role", "listitem");
+        cell.setAttribute("aria-label", cell.title);
+        blocks.push(cell);
+      }
+      byId("activity").replaceChildren(...blocks);
+      byId("activeDays").textContent = logs ? active + " 天有学习记录" : "等待学习记录";
+    }
+
+    function renderWeak(words) {
+      const rows = [];
+      for (const word of (words || []).slice(0, 20)) {
+        const row = document.createElement("tr");
+        for (const field of ["en", "cnShort", "box", "lapses"]) {
+          const cell = document.createElement("td");
+          cell.textContent = word[field] ?? "—";
+          row.append(cell);
+        }
+        rows.push(row);
+      }
+      if (!rows.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 4;
+        cell.textContent = words ? "暂无薄弱词记录。" : "连接掌机后显示薄弱词。";
+        row.append(cell);
+        rows.push(row);
+      }
+      byId("weakRows").replaceChildren(...rows);
+    }
+
+    function render(result) {
+      const s = result?.snapshot;
+      const names = ["词蛋", "幼崽小喵", "进化喵", "魔法喵"];
+      const branches = ["尚未分支", "学霸喵", "闪电喵", "坚持喵"];
+      byId("stage").textContent = s ? names[s.stage] || "进化喵" : "等待连接";
+      byId("branch").textContent = "进化分支 · " + (s ? branches[s.branch] || "—" : "—");
+      byId("studyDay").textContent = "学习日 · " + (s ? "第 " + s.studyDay + " 天" : "—");
+      for (const key of ["fish", "bossWins", "monstersTamed", "dueCount"]) byId(key).textContent = s?.[key] ?? "—";
+      byId("tempC").textContent = Number.isFinite(s?.tempC) ? s.tempC.toFixed(1) + " °C" : "—";
+      byId("lightAdc").textContent = Number.isFinite(s?.lightAdc) && s.lightAdc >= 0 ? s.lightAdc : "—";
+      for (const key of ["hunger", "mood"]) {
+        byId(key).value = s?.[key] ?? 0;
+        byId(key + "Value").textContent = s ? s[key] + "%" : "—";
+      }
+      byId("accuracy").textContent = "正确率 " + (s?.answered ? Math.round(s.correct / s.answered * 100) + "%" : "—");
+      byId("activePack").textContent = "当前词库 · " +
+        (s ? (s.packName || (s.activePack ? "自定义词库" : "内置600词")) + "（" + s.vocabCount + " 词）" : "等待连接");
+      byId("syncStamp").textContent = s?.lastSyncEpoch
+        ? "上次对时 " + new Date(s.lastSyncEpoch * 1000).toLocaleString("zh-CN")
+        : "尚未同步时间";
+      drawPetCard(s?.stage ?? 1, s?.branch ?? 0);
+      renderChart(result?.boxCounts);
+      renderActivity(result?.logs, s?.studyDay);
+      renderWeak(result?.weakWords);
+    }
+
+    const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
+      for (let bit = 0; bit < 8; bit++) byte = (byte >>> 1) ^ (byte & 1 ? 0xedb88320 : 0);
+      return byte;
+    });
+
+    function crc32(bytes) {
+      let state = 0xffffffff;
+      for (const byte of bytes) state = (state >>> 8) ^ crcTable[(state ^ byte) & 255];
+      return (state ^ 0xffffffff) >>> 0;
+    }
+
+    function parseCsv(source) {
+      const rows = [];
+      let firstRow = true;
+      const lines = source.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
+      for (const [index, rawLine] of lines.entries()) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const token = /[ \t]*(?:"((?:[^"]|"")*)"[ \t]*|([^",]*))(,|$)/gy;
+        const fields = [];
+        let match;
+        do {
+          match = token.exec(line);
+          if (!match) throw new Error("第 " + (index + 1) + " 行的 CSV 引号或逗号有误。");
+          fields.push((match[1] === undefined ? match[2] : match[1].replace(/""/g, '"')).trim());
+        } while (match[3] === ",");
+        const isHeader = fields.join(",").toLowerCase() === "en,pos,cnshort,cnfull";
+        if (!(firstRow && isHeader)) rows.push({ fields, line: index + 1 });
+        firstRow = false;
+      }
+      return rows;
+    }
+
+    const posIds = new Map([["n.", 0], ["v.", 1], ["adj.", 2], ["adv.", 3]]);
+    const confusableGroups = ["aeiou", "bdpq", "ceo", "ckq", "dt", "fvt", "gj", "hnm", "iljy", "rn", "szx", "uvwy"];
+
+    function spellingPrompt(word) {
+      const letters = [...word.toLowerCase()];
+      const positions = letters.map((letter, index) => /[a-z]/.test(letter) ? index : -1).filter(index => index >= 0);
+      const blank = positions[Math.floor(positions.length / 2)];
+      const target = letters[blank];
+      const preferred = confusableGroups.filter(group => group.includes(target)).join("");
+      const alternatives = [...new Set(preferred + "etaoinshrdlucmfwypvbgkjqxz")].filter(letter => letter !== target);
+      return { blank, wrong: alternatives.slice(0, 3).join("") };
+    }
+
+    function encodeField(value, limit, label) {
+      const encoded = encoder.encode(value);
+      if (!value || /[\x00-\x1F\x7F]/.test(value)) throw new Error(label + "不能为空或含控制字符。");
+      if (encoded.length > limit) throw new Error(label + "最多 " + limit + " 个 UTF-8 字节。");
+      return encoded;
+    }
+
+    function buildPack(name, source) {
+      const nameBytes = encodeField(name.trim(), 23, "词库名称");
+      const rows = parseCsv(source);
+      if (rows.length < 4 || rows.length > 1000) throw new Error("词库须包含 4–1000 个词条。");
+      const seen = new Set();
+      const words = rows.map(({ fields, line }) => {
+        const prefix = "第 " + line + " 行";
+        if (fields.length !== 4) throw new Error(prefix + "需要四列（en,pos,cnShort,cnFull）。");
+        const [en, rawPos] = fields;
+        const pos = rawPos.toLowerCase();
+        if (!/^[A-Za-z][A-Za-z0-9 '\-]*$/.test(en)) throw new Error(prefix + "的英文须以字母开头，可含数字、空格、连字符和撇号。");
+        const key = en.toLowerCase();
+        if (seen.has(key)) throw new Error(prefix + "的英文词条重复：" + en);
+        seen.add(key);
+        const encoded = [en, pos, fields[2], fields[3]].map((value, index) =>
+          encodeField(value, [19, 7, 23, 35][index], prefix + "的" + ["英文", "词性", "简短释义", "完整释义"][index]));
+        const length = encoded.reduce((sum, field) => sum + field.length + 1, 11);
+        return { en, posId: posIds.get(pos) ?? 4, encoded, length };
+      });
+
+      const headerSize = 36;
+      const recordsStart = headerSize + words.length * 4;
+      const pack = new Uint8Array(recordsStart + words.reduce((sum, word) => sum + word.length, 0));
+      const view = new DataView(pack.buffer);
+      pack.set(encoder.encode("WPK1"));
+      view.setUint16(4, words.length, true);
+      pack.set(nameBytes, 6);
+      view.setUint16(34, 0, true);
+
+      let offset = recordsStart;
+      for (const [index, word] of words.entries()) {
+        view.setUint32(headerSize + index * 4, offset - recordsStart, true);
+        const { blank, wrong } = spellingPrompt(word.en);
+        pack[offset] = word.posId;
+        pack[offset + 1] = blank;
+        pack.set(encoder.encode(wrong), offset + 2);
+        const candidates = words.map((other, otherIndex) => ({
+          index: otherIndex,
+          score: (other.posId === word.posId ? 0 : 100) + Math.abs(other.en.length - word.en.length)
+        }));
+        const choices = candidates.filter(other => other.index !== index)
+          .sort((a, b) => a.score - b.score || a.index - b.index).slice(0, 3);
+        choices.forEach((choice, slot) => view.setUint16(offset + 5 + slot * 2, choice.index, true));
+        offset += 11;
+        for (const field of word.encoded) {
+          pack.set(field, offset);
+          offset += field.length + 1;
+        }
+      }
+      view.setUint32(30, crc32(pack.subarray(headerSize)), true);
+      return pack;
+    }
+
+    const starterPacks = [
+      ["小学核心40词", [
+        "apple 苹果;book 书;cat 猫;dog 狗;egg 鸡蛋;fish 鱼;flower 花;milk 牛奶;school 学校;sun 太阳",
+        "ask 提问;drink 喝;eat 吃;help 帮助;jump 跳;look 看;open 打开;read 阅读;run 跑;write 写",
+        "big 大的;blue 蓝色的;clean 干净的;cold 冷的;good 好的;happy 快乐的;hot 热的;new 新的;small 小的;young 年轻的",
+        "again 再一次;always 总是;here 这里;now 现在;often 经常;slowly 慢慢地;there 那里;today 今天;too 也;very 很"
+      ]],
+      ["初中高频40词", [
+        "advice 建议;chance 机会;culture 文化;habit 习惯;health 健康;journey 旅程;language 语言;reason 原因;result 结果;subject 科目",
+        "achieve 实现;believe 相信;consider 考虑;decide 决定;explain 解释;improve 改进;notice 注意到;provide 提供;remember 记得;suggest 建议",
+        "active 活跃的;careful 仔细的;common 常见的;different 不同的;famous 著名的;important 重要的;possible 可能的;ready 准备好的;serious 严肃的;useful 有用的",
+        "almost 几乎;already 已经;finally 最后;however 然而;instead 作为替代;probably 可能;quickly 快速地;recently 最近;sometimes 有时;together 一起"
+      ]],
+      ["程序员英语40词", [
+        "array 数组;branch 分支;buffer 缓冲区;function 函数;index 索引;module 模块;package 软件包;queue 队列;thread 线程;variable 变量",
+        "build 构建;commit 提交;compile 编译;debug 调试;deploy 部署;execute 执行;merge 合并;parse 解析;refactor 重构;render 渲染",
+        "async 异步的;binary 二进制的;compatible 兼容的;dynamic 动态的;global 全局的;immutable 不可变的;local 局部的;portable 可移植的;recursive 递归的;static 静态的",
+        "automatically 自动地;concurrently 并发地;conditionally 有条件地;directly 直接地;explicitly 显式地;locally 在本地;manually 手动地;remotely 远程地;sequentially 顺序地;synchronously 同步地"
+      ]]
+    ];
+
+    function sampleCsv(groups) {
+      const partsOfSpeech = ["n.", "v.", "adj.", "adv."];
+      return ["en,pos,cnShort,cnFull", ...groups.flatMap((group, index) =>
+        group.split(";").map(pair => {
+          const boundary = pair.indexOf(" ");
+          const en = pair.slice(0, boundary);
+          const meaning = pair.slice(boundary + 1);
+          return [en, partsOfSpeech[index], meaning, meaning].join(",");
+        }))].join("\n");
+    }
+
+    function download(data, mime, name) {
+      const url = URL.createObjectURL(new Blob([data], { type: mime }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = name;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+
+    async function uploadPack(link, pack) {
+      const progress = byId("uploadProgress");
+      const detail = byId("uploadDetail");
+      const size = pack.length;
+      const chunks = Math.ceil(size / 192);
+      progress.max = size;
+      progress.value = 0;
+      detail.textContent = "正在准备上传…";
+      try {
+        await link.request("PACK_BEGIN", { packId: 1, size, crc32: crc32(pack) });
+        for (let seq = 0; seq < chunks; seq++) {
+          const chunk = pack.subarray(seq * 192, (seq + 1) * 192);
+          const payload = { seq, b64: btoa(String.fromCharCode(...chunk)), crc: crc32(chunk) };
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const ack = await link.request("PACK_CHUNK", payload, 3600);
+              if (ack.seq !== seq) throw new LinkError("掌机返回了错误的分块序号。");
+              break;
+            } catch (error) {
+              const retryable = error instanceof LinkError || error.code === "crc";
+              if (attempt === 3 || !retryable || transport !== link) throw error;
+              detail.textContent = "重传分块 " + (seq + 1) + "/" + chunks + " · 第 " + (attempt + 1) + " 次";
+              await new Promise(resolve => setTimeout(resolve, 80 * (attempt + 1)));
+            }
+          }
+          progress.value = Math.min((seq + 1) * 192, size);
+          detail.textContent = "已确认 " + (seq + 1) + "/" + chunks + " 个分块";
+        }
+        detail.textContent = "掌机正在校验并写入词库…";
+        await link.request("PACK_END", {}, 15000);
+      } catch (error) {
+        detail.textContent = "上传未完成，可重新发起导入。";
+        throw error;
+      }
+      detail.textContent = "自定义词库已导入。";
+      await refresh(link);
+      notice("自定义词库已导入，可在此切换使用。");
+    }
+
+    function packFromForm() {
+      return buildPack(byId("packName").value, byId("packCsv").value);
+    }
+
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    function openTab(tab) {
+      for (const item of tabs) {
+        const selected = item === tab;
+        item.setAttribute("aria-selected", selected);
+        item.tabIndex = selected ? 0 : -1;
+        byId(item.getAttribute("aria-controls")).hidden = !selected;
+      }
+    }
+    tabs.forEach((tab, index) => {
+      tab.addEventListener("click", () => openTab(tab));
+      tab.addEventListener("keydown", event => {
+        const target = {
+          ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          ArrowRight: (index + 1) % tabs.length,
+          Home: 0, End: tabs.length - 1
+        }[event.key];
+        if (target === undefined) return;
+        event.preventDefault();
+        openTab(tabs[target]);
+        tabs[target].focus();
+      });
+    });
+
+    for (const [name, groups] of starterPacks) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      button.addEventListener("click", () => {
+        byId("packName").value = name;
+        byId("packCsv").value = sampleCsv(groups);
+        notice("已填入 " + name + "。");
+      });
+      byId("sampleButtons").append(button);
+    }
+
+    byId("connect").addEventListener("click", toggleConnection);
+    byId("sync").addEventListener("click", () => deviceAction(async link => {
+      await syncTime(link);
+      await refresh(link);
+      notice("掌机时间已同步。");
+    }));
+    byId("export").addEventListener("click", () => deviceAction(async link => {
+      const csv = await link.exportCsv();
+      download("\uFEFF" + csv.replace(/^\uFEFF/, ""), "text/csv;charset=utf-8", "WordPet-" + new Date().toISOString().slice(0, 10) + ".csv");
+      notice("学习报告已下载。");
+    }));
+    byId("packForm").addEventListener("submit", event => {
+      event.preventDefault();
+      void deviceAction(async link => {
+        const pack = packFromForm();
+        if (!confirm("将导入「" + byId("packName").value.trim() + "」到自定义词库（槽位 1）。槽位中如有词库，将被替换。继续吗？")) return;
+        await uploadPack(link, pack);
+      });
+    });
+    byId("downloadPack").addEventListener("click", () => {
+      try {
+        const pack = packFromForm();
+        const filename = byId("packName").value.trim().replace(/[<>:"/\\|?*]/g, "_");
+        download(pack, "application/octet-stream", filename + ".wpk");
+        notice("词库文件已下载。");
+      } catch (error) {
+        notice(error.message, true);
+      }
+    });
+    document.querySelectorAll("[data-pack]").forEach(button => {
+      button.addEventListener("click", () => deviceAction(async link => {
+        await link.request("PACK_SELECT", { packId: Number(button.dataset.pack) });
+        await refresh(link);
+        notice("已切换掌机词库。");
+      }));
+    });
+    byId("deletePack").addEventListener("click", () => {
+      if (!confirm("将删除掌机上的自定义词库（槽位 1）。继续吗？")) return;
+      void deviceAction(async link => {
+        await link.request("PACK_DELETE", { packId: 1 });
+        await refresh(link);
+        notice("自定义词库已删除。");
+      });
+    });
+
+    byId("connectionHelp").textContent = httpMode
+      ? "掌机 Wi-Fi 模式 · 可离线查看学习记录、同步时间和导入词库。"
+      : "用 USB-C 数据线连接掌机，查看学习记录、同步时间或导入词库。";
+    render(null);
+    updateControls();
+    if (httpMode) void toggleConnection();
+    else if (!serialAvailable) notice("当前浏览器无法使用 WebSerial。请在掌机开启家长模式，加入 WordPet-XXXX 后打开 http://192.168.4.1。");
+  </script>
+</body>
+</html>
