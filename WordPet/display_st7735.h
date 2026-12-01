@@ -151,6 +151,12 @@ static const uint8_t FONT5X7[95][5] PROGMEM = {
 class DisplayST7735 {
 public:
   uint16_t fb[SCREEN_W * SCREEN_H];
+  int offsetX = 0, offsetY = 0;
+
+  void setOffset(int ox, int oy) {
+    offsetX = ox;
+    offsetY = oy;
+  }
 
   void begin() {
     pinMode(PIN_TFT_CS, OUTPUT);
@@ -227,11 +233,15 @@ public:
   }
 
   inline void pixel(int x, int y, uint16_t color) {
+    x += offsetX;
+    y += offsetY;
     if ((unsigned)x >= SCREEN_W || (unsigned)y >= SCREEN_H) return;
     fb[y * SCREEN_W + x] = swap16(color);
   }
 
   void hline(int x, int y, int w, uint16_t color) {
+    x += offsetX;
+    y += offsetY;
     if (y < 0 || y >= SCREEN_H || w <= 0) return;
     int x0 = max(0, x);
     int x1 = min(SCREEN_W, x + w);
@@ -241,6 +251,8 @@ public:
   }
 
   void vline(int x, int y, int h, uint16_t color) {
+    x += offsetX;
+    y += offsetY;
     if (x < 0 || x >= SCREEN_W || h <= 0) return;
     int y0 = max(0, y);
     int y1 = min(SCREEN_H, y + h);
@@ -249,6 +261,8 @@ public:
   }
 
   void fillRect(int x, int y, int w, int h, uint16_t color) {
+    x += offsetX;
+    y += offsetY;
     if (w <= 0 || h <= 0) return;
     int x0 = max(0, x), y0 = max(0, y);
     int x1 = min(SCREEN_W, x + w), y1 = min(SCREEN_H, y + h);
@@ -316,6 +330,15 @@ public:
     drawAsciiStr((SCREEN_W - w) / 2, y, s, color, scale);
   }
 
+  void drawAsciiFitCentered(int x, int y, int w, int h, const char* s,
+                            uint16_t color, int maxScale = 2) {
+    if (!s || !*s || w <= 0 || h <= 0) return;
+    int widthAtScale1 = static_cast<int>(strlen(s)) * 6 - 1;
+    int scale = maxScale > 1 && maxScale <= w / widthAtScale1 ? maxScale : 1;
+    drawAsciiStr(x + (w - widthAtScale1 * scale) / 2,
+                 y + (h - 7 * scale) / 2, s, color, scale);
+  }
+
   bool findCnGlyph(uint16_t cp, uint16_t outRows[12]) const {
     int lo = 0, hi = CN_FONT_COUNT - 1;
     while (lo <= hi) {
@@ -333,52 +356,36 @@ public:
 
   int measureUtf8(const char* s) const {
     int w = 0;
-    const uint8_t* p = (const uint8_t*)s;
-    while (*p) {
-      if (*p < 0x80) {
-        w += 6;
-        p++;
-      } else if ((*p & 0xE0) == 0xC0 && p[1]) {
-        w += 12;
-        p += 2;
-      } else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
-        w += 12;
-        p += 3;
-      } else {
-        p++;
-      }
-    }
+    uint16_t cp;
+    while (*s) w += nextTextGlyph(s, cp);
     return w;
   }
 
   // Draws mixed UTF-8 (12x12 Chinese + 5x7 ASCII vertically centered in 12px line)
   void drawText(int x, int y, const char* s, uint16_t color) {
-    int cx = x;
-    const uint8_t* p = (const uint8_t*)s;
-    while (*p) {
-      if (*p < 0x80) {
-        drawAsciiChar(cx, y + 3, (char)*p, color, 1);
-        cx += 6;
-        p++;
-      } else if ((*p & 0xE0) == 0xC0 && p[1]) {
-        uint16_t cp = ((*p & 0x1F) << 6) | (p[1] & 0x3F);
-        drawCnChar(cx, y, cp, color);
-        cx += 12;
-        p += 2;
-      } else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
-        uint16_t cp = ((*p & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
-        drawCnChar(cx, y, cp, color);
-        cx += 12;
-        p += 3;
-      } else {
-        p++;
-      }
-    }
+    drawTextRange(x, y, s, nullptr, color);
   }
 
   void drawTextCentered(int y, const char* s, uint16_t color) {
     int w = measureUtf8(s);
     drawText((SCREEN_W - w) / 2, y, s, color);
+  }
+
+  void drawTextWrapped2Lines(int x, int y, int w, int h, const char* utf8,
+                             uint16_t color) {
+    if (!utf8 || !*utf8 || w <= 0 || h <= 0) return;
+    int firstWidth;
+    const char* second = fitTextLine(utf8, w, firstWidth);
+    if (!*second) {
+      drawTextRange(x + (w - firstWidth) / 2, y + (h - 12) / 2, utf8, second, color);
+      return;
+    }
+
+    int secondWidth;
+    const char* end = fitTextLine(second, w, secondWidth);
+    int top = y + (h - 26) / 2;
+    drawTextRange(x + (w - firstWidth) / 2, top, utf8, second, color);
+    drawTextRange(x + (w - secondWidth) / 2, top + 14, second, end, color);
   }
 
   void drawCnChar(int x, int y, uint16_t cp, uint16_t color) {
@@ -411,6 +418,51 @@ public:
 
 private:
   SPIClass spi{HSPI};
+
+  static int nextTextGlyph(const char*& s, uint16_t& cp) {
+    uint8_t lead = static_cast<uint8_t>(*s++);
+    if (lead < 0x80) {
+      cp = lead;
+      return 6;
+    }
+
+    // The bitmap font covers BMP code points. Skip unsupported or malformed bytes.
+    int count = (lead & 0xE0) == 0xC0 ? 1 : (lead & 0xF0) == 0xE0 ? 2 : 0;
+    if (!count) return 0;
+
+    uint16_t value = lead & (count == 1 ? 0x1F : 0x0F);
+    for (int i = 0; i < count; ++i) {
+      uint8_t tail = static_cast<uint8_t>(s[i]);
+      if ((tail & 0xC0) != 0x80) return 0;
+      value = (value << 6) | (tail & 0x3F);
+    }
+    s += count;
+    cp = value;
+    return 12;
+  }
+
+  static const char* fitTextLine(const char* s, int maxWidth, int& width) {
+    width = 0;
+    while (*s) {
+      const char* next = s;
+      uint16_t cp;
+      int advance = nextTextGlyph(next, cp);
+      if (advance > maxWidth - width) break;
+      width += advance;
+      s = next;
+    }
+    return s;
+  }
+
+  void drawTextRange(int x, int y, const char* s, const char* end, uint16_t color) {
+    while (s != end && *s) {
+      uint16_t cp;
+      int advance = nextTextGlyph(s, cp);
+      if (advance == 6) drawAsciiChar(x, y + 3, static_cast<char>(cp), color);
+      if (advance == 12) drawCnChar(x, y, cp, color);
+      x += advance;
+    }
+  }
 
   void writeCmd(uint8_t cmd) {
     digitalWrite(PIN_TFT_CS, LOW);

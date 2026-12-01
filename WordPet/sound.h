@@ -18,7 +18,7 @@ public:
   }
 
   void play(const ToneNote* seq, int count) {
-    if (!enabled) return;
+    if (!enabled || !seq || count <= 0) return;
     notes = seq;
     noteCount = count;
     noteIdx = 0;
@@ -56,7 +56,26 @@ public:
   void playLevelUp() { static const ToneNote s[] = {{523,70},{659,70},{784,70},{1047,80},{784,60},{1047,180}}; play(s, 6); }
   void playEvolve()  { static const ToneNote s[] = {{523,80},{659,80},{784,80},{988,80},{1047,100},{1319,100},{1568,260}}; play(s, 7); }
 
+  void playComboStep(uint8_t combo) {
+    static constexpr uint16_t scale[] = {523, 587, 659, 784, 880, 1047, 1175, 1319};
+    uint8_t step = combo > 0 ? combo - 1 : 0;
+    if (step > 7) step = 7;
+
+    dynBuf[0] = {scale[step], 36};
+    // Continue with G and A in the upper octave for the last two intervals.
+    uint16_t sparkle = step < 6 ? scale[step + 2] : 2 * scale[step - 3];
+    dynBuf[1] = {sparkle, 64};
+    play(dynBuf, 2);
+  }
+
+  void playComboBreak()    { static const ToneNote s[] = {{587,45},{440,55},{311,90}}; play(s, 3); }
+  void playMonsterDefeat() { static const ToneNote s[] = {{659,50},{784,50},{1047,55},{1319,140}}; play(s, 4); }
+  void playDontKnow()      { static const ToneNote s[] = {{494,45},{440,65}}; play(s, 2); }
+  void playChest()         { static const ToneNote s[] = {{523,55},{659,55},{784,55},{1047,70},{1319,140}}; play(s, 5); }
+  void playWobble()        { static const ToneNote s[] = {{220,30}}; play(s, 1); }
+
 private:
+  ToneNote dynBuf[8]{};
   const ToneNote* notes = nullptr;
   int noteCount = 0;
   int noteIdx = 0;
