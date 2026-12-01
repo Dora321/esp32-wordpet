@@ -1,0 +1,9 @@
+# Build artifacts & firmware backups (never commit personal flash dumps)
+build/
+*.bin
+*.elf
+*.map
+*.pyc
+__pycache__/
+.DS_Store
+Thumbs.db
