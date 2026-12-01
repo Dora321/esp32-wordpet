@@ -123,6 +123,7 @@ public:
 #include <LittleFS.h>
 #include <Preferences.h>
 
+#include <cstdio>
 #include <memory>
 #include <new>
 
@@ -133,33 +134,68 @@ public:
     return mounted_ && (LittleFS.exists("/state") || LittleFS.mkdir("/state"));
   }
 
-  bool load(WordPetEngine& engine, uint16_t count, uint32_t packCrc, uint32_t nowMs = 0) {
+  // Peek persisted activePack (0..3) from NVS before mounting/loading the matching vocab pack.
+  uint8_t savedActivePack() {
+    Preferences prefs;
+    if (!prefs.begin("wp2", true)) return 0;
+    uint8_t pack = 0;
+    if (prefs.getUChar("schema", 0) == SCHEMA) {
+      CfgSaveV2 cfg{};
+      if (readBlob(prefs, "cfg", cfg) && cfg.activePack <= 3) {
+        pack = cfg.activePack;
+      } else if (readLatestGlobalSnapshot(prefs, active_) && active_.cfg.activePack <= 3) {
+        pack = active_.cfg.activePack;
+      }
+    }
+    prefs.end();
+    return pack;
+  }
+
+  bool load(WordPetEngine& engine, uint16_t count, uint32_t packCrc, uint32_t nowMs = 0, uint8_t packId = 0) {
     if (count > WP_MAX_WORDS || !begin()) return false;
+    const uint8_t slot = packId <= 3 ? packId : 0;
     Preferences prefs;
     const bool opened = prefs.begin("wp2", true);
     if (opened && prefs.getUChar("schema", 0) == SCHEMA) {
-      SaveLocation location = NONE;
       active_ = {};
-      const std::size_t size = wordStateFileSize(count);
-      std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
-      const bool ok = data && findSaved(prefs, count, packCrc, data.get(), active_, location);
+      const bool hasGlobal = readLatestGlobalSnapshot(prefs, active_);
       prefs.end();
-      if (!ok) return false;
+      if (!hasGlobal) return false;
+
       engine.reset(count);
       applySnapshot(engine, active_);
-      if (!deserializeWordStates(data.get(), size, count, packCrc, engine.words)) return false;
+      engine.cfg.activePack = slot;
+      if (active_.packCrc != packCrc || active_.count != count) {
+        // Daily word-index bitmaps belong to the previous pack; reset them for the new pack.
+        std::fill_n(engine.firstTodayBits, WordPetEngine::BITMAP_BYTES, 0);
+        std::fill_n(engine.queuedForQuizBits, WordPetEngine::BITMAP_BYTES, 0);
+      }
+
+      const std::size_t size = wordStateFileSize(count);
+      std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
+      if (data) {
+        SaveLocation loc = NONE;
+        bool hasWords = findSlotFile(slot, count, packCrc, data.get(), loc);
+        // Legacy fallback: an earlier firmware stored custom pack words in /state/p0.bin.
+        if (!hasWords && slot > 0) hasWords = findSlotFile(0, count, packCrc, data.get(), loc);
+        if (hasWords) {
+          deserializeWordStates(data.get(), size, count, packCrc, engine.words);
+        }
+      }
       saved(nowMs);
       return true;
     }
     if (opened) prefs.end();
 
     if (!loadLegacy(engine, count)) engine.reset(count);
+    engine.cfg.activePack = slot;
     return flush(engine, packCrc, nowMs, true);
   }
 
   bool flush(const WordPetEngine& engine, uint32_t packCrc, uint32_t nowMs, bool force = false) {
     if (!shouldFlush(nowMs, force)) return true;
     const uint16_t count = engine.vocabCount;
+    const uint8_t slot = engine.cfg.activePack <= 3 ? engine.cfg.activePack : 0;
     if (count > WP_MAX_WORDS || !begin()) return false;
     Preferences prefs;
     if (!prefs.begin("wp2", false)) return false;
@@ -170,30 +206,20 @@ public:
       prefs.end();
       return false;
     }
+
     active_ = {};
+    readLatestGlobalSnapshot(prefs, active_);
     SaveLocation location = NONE;
-    const bool recovered = findSaved(prefs, count, packCrc, data.get(), active_, location);
-    if (recovered && active_.generation == 0) {
-      // Preserve the settings for saves made with only the documented NVS blobs.
-      active_.generation = 1;
-      if (!writeBlob(prefs, snapshotKey(1), active_)) {
-        prefs.end();
-        return false;
-      }
-    } else if (!recovered) {
-      slots_[0] = {};
-      slots_[1] = {};
-      if (readBlob(prefs, snapshotKey(0), slots_[0])) active_ = slots_[0];
-      if (readBlob(prefs, snapshotKey(1), slots_[1]) &&
-          newer(slots_[1].generation, active_.generation)) active_ = slots_[1];
-    }
+    findSlotFile(slot, count, packCrc, data.get(), location);
 
     if (!serializeWordStates(engine.words, count, packCrc, data.get(), size)) {
       prefs.end();
       return false;
     }
     const uint32_t wordCrc = wordDataCrc(data.get());
-    if (!writeTemporary(data.get(), size) || !readFile(TEMP_PATH, count, packCrc, data.get()) ||
+    char tempPath[16];
+    slotPath(tempPath, slot, "tmp");
+    if (!writeTemporary(tempPath, data.get(), size) || !readFile(tempPath, count, packCrc, data.get()) ||
         wordDataCrc(data.get()) != wordCrc) {
       prefs.end();
       return false;
@@ -201,10 +227,8 @@ public:
     const uint32_t generation = active_.generation + (active_.generation == UINT32_MAX ? 3u : 1u);
     fillSnapshot(next_, engine, packCrc, wordCrc, generation);
 
-    // Stage the metadata in the alternate NVS slot. A snapshot becomes readable
-    // only when a validated word-state file has its pack, count and payload CRC.
     if (!writeBlob(prefs, snapshotKey(generation), next_) || !writeSchemaBlobs(prefs, next_) ||
-        !publishTemporary(location)) {
+        !publishTemporary(slot, location)) {
       prefs.end();
       return false;
     }
@@ -219,10 +243,11 @@ public:
 
 private:
   static constexpr uint8_t SCHEMA = 2;
-  static constexpr const char* PRIMARY_PATH = "/state/p0.bin";
-  static constexpr const char* BACKUP_PATH = "/state/p0.bak";
-  static constexpr const char* TEMP_PATH = "/state/p0.tmp";
   enum SaveLocation { NONE, PRIMARY, BACKUP };
+
+  static void slotPath(char (&out)[16], uint8_t slot, const char* ext) {
+    std::snprintf(out, sizeof(out), "/state/p%u.%s", static_cast<unsigned>(slot <= 3 ? slot : 0), ext);
+  }
 
   struct Snapshot {
     uint32_t generation = 0;
@@ -313,37 +338,45 @@ private:
     return ok;
   }
 
-  bool findSaved(Preferences& prefs, uint16_t count, uint32_t packCrc, uint8_t* data,
-                 Snapshot& out, SaveLocation& location) {
+  bool readLatestGlobalSnapshot(Preferences& prefs, Snapshot& out) {
     slots_[0] = {};
     slots_[1] = {};
-    const bool hasSlot[] = {readBlob(prefs, snapshotKey(0), slots_[0]),
-                            readBlob(prefs, snapshotKey(1), slots_[1])};
-    for (SaveLocation candidate : {PRIMARY, BACKUP}) {
-      if (!readFile(candidate == PRIMARY ? PRIMARY_PATH : BACKUP_PATH, count, packCrc, data)) continue;
-      const uint32_t wordCrc = wordDataCrc(data);
-      if (!hasSlot[0] && !hasSlot[1] && prefs.getUChar("schema", 0) == SCHEMA && readSchemaBlobs(prefs, out)) {
-        out.count = count;
-        out.packCrc = packCrc;
-        out.wordCrc = wordCrc;
-        location = candidate;
-        return true;
-      }
-      for (unsigned i = 0; i < 2; ++i) {
-        const Snapshot& snapshot = slots_[i];
-        if (hasSlot[i] && snapshot.count == count && snapshot.packCrc == packCrc &&
-            snapshot.wordCrc == wordCrc && newer(snapshot.generation, out.generation)) out = snapshot;
-      }
-      if (out.generation) {
-        location = candidate;
-        return true;
-      }
+    const bool has0 = readBlob(prefs, snapshotKey(0), slots_[0]);
+    const bool has1 = readBlob(prefs, snapshotKey(1), slots_[1]);
+    bool found = false;
+    if (has0 && slots_[0].generation) {
+      out = slots_[0];
+      found = true;
     }
+    if (has1 && slots_[1].generation && (!found || newer(slots_[1].generation, out.generation))) {
+      out = slots_[1];
+      found = true;
+    }
+    if (!found && readSchemaBlobs(prefs, out)) {
+      found = true;
+    }
+    return found;
+  }
+
+  static bool findSlotFile(uint8_t slot, uint16_t count, uint32_t packCrc, uint8_t* data,
+                           SaveLocation& location) {
+    char path[16];
+    slotPath(path, slot, "bin");
+    if (readFile(path, count, packCrc, data)) {
+      location = PRIMARY;
+      return true;
+    }
+    slotPath(path, slot, "bak");
+    if (readFile(path, count, packCrc, data)) {
+      location = BACKUP;
+      return true;
+    }
+    location = NONE;
     return false;
   }
 
-  static bool writeTemporary(const uint8_t* data, std::size_t size) {
-    File file = LittleFS.open(TEMP_PATH, "w");
+  static bool writeTemporary(const char* tempPath, const uint8_t* data, std::size_t size) {
+    File file = LittleFS.open(tempPath, "w");
     if (!file) return false;
     const std::size_t written = file.write(data, size);
     file.flush();
@@ -352,15 +385,19 @@ private:
     return ok;
   }
 
-  static bool publishTemporary(SaveLocation location) {
+  static bool publishTemporary(uint8_t slot, SaveLocation location) {
+    char primaryPath[16], backupPath[16], tempPath[16];
+    slotPath(primaryPath, slot, "bin");
+    slotPath(backupPath, slot, "bak");
+    slotPath(tempPath, slot, "tmp");
     if (location == PRIMARY) {
-      if (LittleFS.exists(BACKUP_PATH) && !LittleFS.remove(BACKUP_PATH)) return false;
-      if (!LittleFS.rename(PRIMARY_PATH, BACKUP_PATH)) return false;
-    } else if (LittleFS.exists(PRIMARY_PATH) && !LittleFS.remove(PRIMARY_PATH)) {
+      if (LittleFS.exists(backupPath) && !LittleFS.remove(backupPath)) return false;
+      if (!LittleFS.rename(primaryPath, backupPath)) return false;
+    } else if (LittleFS.exists(primaryPath) && !LittleFS.remove(primaryPath)) {
       // Preserve the backup if it was the last valid save.
       return false;
     }
-    return LittleFS.rename(TEMP_PATH, PRIMARY_PATH);
+    return LittleFS.rename(tempPath, primaryPath);
   }
 
   static bool loadLegacy(WordPetEngine& engine, uint16_t count) {

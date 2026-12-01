@@ -378,27 +378,43 @@ void prepareCurrentQuestion(uint32_t now) {
 
 // ---------------- Companion Protocol Hooks (WebSerial + SoftAP) ----------------
 bool switchActivePack(uint8_t packId, uint32_t now) {
+  // Persist current book's progress to its own /state/p<old>.bin before switching!
+  flushDirtySaves(now);
+
   if (packId == 0) {
     vocab.useBuiltIn();
   } else {
     if (!vocab.loadFromLittleFS(packId)) return false;
   }
-  engine.cfg.activePack = vocab.activePackId;
-  if (!storage.load(engine, vocab.wordCount, vocab.packCrc, now)) {
-    // Preserve pet/day/stat/cfg across pack switch while initializing clean word states for new pack!
-    PetSaveV2 keepPet = engine.pet;
-    DaySaveV2 keepDay = engine.day;
-    StatSaveV2 keepStat = engine.stat;
-    CfgSaveV2 keepCfg = engine.cfg;
+
+  PetSaveV2 keepPet = engine.pet;
+  DaySaveV2 keepDay = engine.day;
+  StatSaveV2 keepStat = engine.stat;
+  CfgSaveV2 keepCfg = engine.cfg;
+  keepCfg.activePack = vocab.activePackId;
+
+  if (!storage.load(engine, vocab.wordCount, vocab.packCrc, now, vocab.activePackId)) {
     engine.reset(vocab.wordCount);
-    engine.pet = keepPet;
-    engine.day = keepDay;
-    engine.stat = keepStat;
-    engine.cfg = keepCfg;
-    engine.cfg.activePack = vocab.activePackId;
-    storage.flush(engine, vocab.packCrc, now, true);
   }
+  // Always keep latest global pet/day/stat/cfg across book switches while retaining per-slot words!
+  engine.pet = keepPet;
+  engine.day = keepDay;
+  engine.stat = keepStat;
+  engine.cfg = keepCfg;
+  engine.cancelExpedition();
+  storage.flush(engine, vocab.packCrc, now, true);
   return true;
+}
+
+bool cycleInstalledPack(uint32_t now) {
+  for (uint8_t step = 1; step <= 4; ++step) {
+    uint8_t cand = (vocab.activePackId + step) % 4;
+    if (cand == vocab.activePackId) return false;
+    if (cand == 0 || vocab.hasCustomPack(cand)) {
+      return switchActivePack(cand, now);
+    }
+  }
+  return false;
 }
 
 void hookGetSnapshot(void*, CompanionSnapshot& out) {
@@ -1200,7 +1216,7 @@ void renderStats(uint32_t now) {
     disp.fillRoundRect(4, 18, 152, 52, Col::PANEL_CARD);
     disp.roundRect(4, 18, 152, 52, Col::BORDER);
     char l1[40], l2[40], l3[40];
-    snprintf(l1, sizeof(l1), "第%u天 词书:%s", engine.day.totalDays, vocab.activeCustom ? "自定义" : "内置");
+    snprintf(l1, sizeof(l1), "第%u天 %s", engine.day.totalDays, vocab.packName);
     snprintf(l2, sizeof(l2), "答对:%lu 连击:%u 魔王:%u", (unsigned long)engine.stat.correct, engine.stat.bestCombo, gp3.save.bossWins);
     snprintf(l3, sizeof(l3), "词怪:%u/%u %.0fC", gp3.countTamedMonsters(vocab.wordCount), vocab.wordCount, sensorTempC);
     disp.drawText(8, 21, l1, Col::GREEN);
@@ -1249,9 +1265,12 @@ void renderStats(uint32_t now) {
     }
     disp.drawTextCentered(113, "上下浏览  左右翻页", Col::WARM_GRAY);
   } else {
-    static constexpr int MENU_CNT = 10;
+    static constexpr int MENU_CNT = 11;
+    char packItem[36];
+    snprintf(packItem, sizeof(packItem), "切词书:%s", vocab.packName);
     const char* items[MENU_CNT] = {
       engine.cfg.sound ? "游戏音效: 开" : "游戏音效: 关",
+      packItem,
       gp3.isBossReady(engine) ? "挑战7日魔王[周奖]" : "挑战魔王(练手)",
       "60秒快判冲刺",
       "音节拼词练习",
@@ -1742,7 +1761,7 @@ void handleStats(uint32_t now) {
   }
   if (statsPage != 2) return;
 
-  static constexpr int MENU_CNT = 10;
+  static constexpr int MENU_CNT = 11;
   if (input.justPressed(BTN_UP))   { menuIdx = (menuIdx + MENU_CNT - 1) % MENU_CNT; sfx.playMove(); }
   if (input.justPressed(BTN_DOWN)) { menuIdx = (menuIdx + 1) % MENU_CNT; sfx.playMove(); }
 
@@ -1753,16 +1772,25 @@ void handleStats(uint32_t now) {
       if (sfx.enabled) sfx.playSelect();
       storage.markDirty();
       flushDirtySaves(now);
+    } else if (menuIdx == 1) {
+      if (cycleInstalledPack(now)) {
+        sfx.playChest();
+        char msg[40];
+        snprintf(msg, sizeof(msg), "已切:%s", vocab.packName);
+        setSpeech(msg, 3000);
+      } else {
+        sfx.playWobble();
+      }
     } else {
       sfx.playSelect();
-      if (menuIdx == 1) beginBossBattle(now);
-      else if (menuIdx == 2) beginTrueFalseSprint(now);
-      else if (menuIdx == 3) beginSyllablePractice(now);
-      else if (menuIdx == 4) beginWifiPortal();
-      else if (menuIdx == 5) beginMultiplayer(now);
-      else if (menuIdx == 6) beginFreePractice(false, now);
-      else if (menuIdx == 7) beginFreePractice(true, now);
-      else if (menuIdx == 8) enterScreensaver(now);
+      if (menuIdx == 2) beginBossBattle(now);
+      else if (menuIdx == 3) beginTrueFalseSprint(now);
+      else if (menuIdx == 4) beginSyllablePractice(now);
+      else if (menuIdx == 5) beginWifiPortal();
+      else if (menuIdx == 6) beginMultiplayer(now);
+      else if (menuIdx == 7) beginFreePractice(false, now);
+      else if (menuIdx == 8) beginFreePractice(true, now);
+      else if (menuIdx == 9) enterScreensaver(now);
     }
   }
 
@@ -1925,19 +1953,25 @@ void setup() {
   WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
   Serial.println("\n[WordPet v3.0] Booting Xueersi XiaoMiao ESP32...");
 
-  vocab.useBuiltIn();
   input.begin(millis());
   initSensors();
   sfx.begin();
   disp.begin();
 
-  bool loaded = storage.load(engine, vocab.wordCount, vocab.packCrc, millis());
+  // Mount LittleFS and load whichever vocab pack (0..3) was persisted in NVS BEFORE loading word states!
+  storage.begin();
+  const uint8_t savedPack = storage.savedActivePack();
+  if (savedPack >= 1 && savedPack <= 3 && vocab.hasCustomPack(savedPack) && vocab.loadFromLittleFS(savedPack)) {
+    // Loaded persisted custom pack cleanly!
+  } else {
+    vocab.useBuiltIn();
+  }
+
+  bool loaded = storage.load(engine, vocab.wordCount, vocab.packCrc, millis(), vocab.activePackId);
   if (!loaded) {
     engine.reset(vocab.wordCount);
+    engine.cfg.activePack = vocab.activePackId;
     storage.flush(engine, vocab.packCrc, millis(), true);
-  }
-  if (engine.cfg.activePack >= 1 && engine.cfg.activePack <= 3 && vocab.hasCustomPack(engine.cfg.activePack)) {
-    switchActivePack(engine.cfg.activePack, millis());
   }
   gp3.load();
   dayLog.loadFromFile();
