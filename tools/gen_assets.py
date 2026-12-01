@@ -219,14 +219,22 @@ print(f"Total words: {len(VOCAB)}, Unique Chinese glyphs: {len(sorted_chars)}")
 font = ImageFont.truetype("C:/Windows/Fonts/simsun.ttc", 12)
 
 def render_glyph_12x12(ch):
-    # Render in 1-bit mode so FreeType uses crisp pixel hinting / embedded strike
-    img = Image.new("1", (16, 16), 0)
+    # Render in 1-bit mode so FreeType uses SimSun's crisp embedded 12px bitmap strike.
+    # SimSun 12px sits in x=[0..10], y=[1..12] (row 0 is blank ascender padding).
+    img = Image.new("1", (20, 20), 0)
     draw = ImageDraw.Draw(img)
-    # Measure bbox to center nicely inside 12x12
     draw.text((0, 0), ch, font=font, fill=1)
-    # Extract 12x12 region (SimSun 12px sits in x=0..11, y=0..11)
+    bbox = img.getbbox()
+    y_off = 1
+    if bbox:
+        # Ensure zero vertical clipping even if a glyph uses y=0 or y>=13
+        if bbox[1] < 1:
+            y_off = 0
+        elif bbox[3] > 13:
+            y_off = bbox[3] - 12
+        assert bbox[2] <= 12 and (bbox[3] - y_off) <= 12, f"Glyph {ch!r} clipped: bbox={bbox}, y_off={y_off}"
     rows = []
-    for y in range(12):
+    for y in range(y_off, y_off + 12):
         bits = 0
         for x in range(12):
             if img.getpixel((x, y)):
@@ -234,11 +242,12 @@ def render_glyph_12x12(ch):
         rows.append(bits)
     return rows
 
-# Sanity check sample glyph in console
-sample = render_glyph_12x12("喵")
-print("Sample 12x12 glyph '喵':")
-for r in sample:
-    print("  " + "".join("#" if (r >> (11 - x)) & 1 else "." for x in range(12)))
+# Sanity check sample glyphs in console
+for sample_ch in ("喵", "词", "经", "上"):
+    sample = render_glyph_12x12(sample_ch)
+    print(f"Sample 12x12 glyph '{sample_ch}':")
+    for r in sample:
+        print("  " + "".join("#" if (r >> (11 - x)) & 1 else "." for x in range(12)))
 
 # Write cn_font12.h
 font_h = os.path.join(OUT_DIR, "cn_font12.h")

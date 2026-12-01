@@ -498,18 +498,18 @@ void renderHome(uint32_t now) {
   // Sound indicator dot
   disp.fillCircle(154, 8, 3, sfx.enabled ? Col::GREEN : Col::RED);
 
-  // 2. Pet Room (y=16..84)
-  drawPetRoom(16, 84, now);
+  // 2. Pet Room (y=16..81)
+  drawPetRoom(16, 82, now);
 
   // Speech bubble
   if (speechText[0]) {
     int tw = disp.measureUtf8(speechText);
     int bw = min(152, tw + 10);
     int bx = (SCREEN_W - bw) / 2;
-    disp.fillRoundRect(bx, 19, bw, 16, Col::CREAM);
-    disp.roundRect(bx, 19, bw, 16, Col::DARK_TEXT);
-    disp.fillRect(78, 34, 4, 3, Col::CREAM);
-    disp.drawText(bx + (bw - tw) / 2, 21, speechText, Col::DARK_TEXT);
+    disp.fillRoundRect(bx, 18, bw, 16, Col::CREAM);
+    disp.roundRect(bx, 18, bw, 16, Col::DARK_TEXT);
+    disp.fillRect(78, 33, 4, 3, Col::CREAM);
+    disp.drawText(bx + (bw - tw) / 2, 20, speechText, Col::DARK_TEXT);
   }
 
   // Pet sprite animation
@@ -519,18 +519,18 @@ void renderHome(uint32_t now) {
     else if (pet.hunger < 25 || pet.mood < 25) anim = ANIM_SAD;
     else anim = ANIM_IDLE;
   }
-  drawPet(disp, 80, 79, stage, anim, now, 2);
+  drawPet(disp, 80, 77, stage, anim, now, 2);
   drawParticles();
 
-  // 3. Stats panel (y=84..108)
-  disp.fillRect(0, 84, SCREEN_W, 25, Col::PANEL_BG);
-  disp.hline(0, 84, SCREEN_W, Col::BORDER);
+  // 3. Stats panel (y=82..108)
+  disp.fillRect(0, 82, SCREEN_W, 27, Col::PANEL_BG);
+  disp.hline(0, 82, SCREEN_W, Col::BORDER);
 
-  disp.drawText(3, 86, "饱食", Col::ORANGE);
-  drawProgressBar(29, 88, 48, 8, pet.hunger, pet.hunger < 25 ? Col::RED : Col::ORANGE, Col::PANEL_CARD);
+  disp.drawText(3, 84, "饱食", Col::ORANGE);
+  drawProgressBar(29, 86, 48, 8, pet.hunger, pet.hunger < 25 ? Col::RED : Col::ORANGE, Col::PANEL_CARD);
 
-  disp.drawText(82, 86, "心情", Col::PINK);
-  drawProgressBar(108, 88, 49, 8, pet.mood, pet.mood < 25 ? Col::RED : Col::PINK, Col::PANEL_CARD);
+  disp.drawText(82, 84, "心情", Col::PINK);
+  drawProgressBar(108, 86, 49, 8, pet.mood, pet.mood < 25 ? Col::RED : Col::PINK, Col::PANEL_CARD);
 
   disp.drawText(3, 97, "经验", Col::CYAN);
   int expPct = (pet.exp * 100) / max<uint16_t>(1, expForNextLevel(pet.level));
@@ -547,11 +547,11 @@ void renderHome(uint32_t now) {
   for (int i = 0; i < 4; ++i) {
     int tx = i * 40;
     if (i == homeTab) {
-      disp.fillRoundRect(tx + 2, 111, 36, 15, Col::PANEL_SEL);
-      disp.roundRect(tx + 2, 111, 36, 15, Col::YELLOW);
-      disp.drawText(tx + 8, 112, TABS[i], Col::YELLOW);
+      disp.fillRoundRect(tx + 2, 111, 36, 16, Col::PANEL_SEL);
+      disp.roundRect(tx + 2, 111, 36, 16, Col::YELLOW);
+      disp.drawText(tx + 8, 113, TABS[i], Col::YELLOW);
     } else {
-      disp.drawText(tx + 8, 112, TABS[i], Col::CREAM);
+      disp.drawText(tx + 8, 113, TABS[i], Col::CREAM);
     }
   }
 }
@@ -562,23 +562,23 @@ void renderQuiz(uint32_t now) {
   // Header
   disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
   bool wrongOnly = (pet.wrongOnlyMode != 0) && (countWrongWords() > 0);
-  disp.drawText(4, 1, wrongOnly ? "错词强化" : "背词喂食", wrongOnly ? Col::ORANGE : Col::CYAN);
+  disp.drawText(4, 2, wrongOnly ? "错词强化" : "背词喂食", wrongOnly ? Col::ORANGE : Col::CYAN);
 
   if (quiz.combo >= 2) {
     char cb[16];
     snprintf(cb, sizeof(cb), "%d连击!", quiz.combo);
     int w = disp.measureUtf8(cb);
-    disp.drawText(SCREEN_W - w - 4, 1, cb, Col::YELLOW);
+    disp.drawText(SCREEN_W - w - 4, 2, cb, Col::YELLOW);
   } else {
     char cb[12];
     snprintf(cb, sizeof(cb), "Lv.%d", pet.level);
     disp.drawAsciiStr(SCREEN_W - 30, 4, cb, Col::WARM_GRAY, 1);
   }
 
-  // English Word Card (y=17..46)
+  // English Word Card (y=17..45)
   const VocabWord& w = VOCAB_LIST[quiz.wordIdx];
-  disp.fillRoundRect(4, 17, 152, 30, Col::PANEL_CARD);
-  disp.roundRect(4, 17, 152, 30, Col::BORDER);
+  disp.fillRoundRect(4, 17, 152, 29, Col::PANEL_CARD);
+  disp.roundRect(4, 17, 152, 29, Col::BORDER);
 
   // Mastery stars top-left
   uint8_t m = pet.mastery[quiz.wordIdx];
@@ -592,13 +592,13 @@ void renderQuiz(uint32_t now) {
   // English word centered
   int len = strlen(w.en);
   int scale = (len <= 11) ? 2 : 1;
-  int wordY = (scale == 2) ? 29 : 33;
+  int wordY = (scale == 2) ? 28 : 32;
   disp.drawAsciiCentered(wordY, w.en, Col::WHITE, scale);
 
-  // 4 Chinese Options (y=50..115)
+  // 4 Chinese Options (y=48..111, each box 15px tall so 12px glyphs sit cleanly inside borders)
   static const char* const TAGS[4] = {"A", "B", "C", "D"};
   for (int i = 0; i < 4; ++i) {
-    int ry = 50 + i * 16;
+    int ry = 48 + i * 16;
     uint16_t bg = Col::PANEL_CARD;
     uint16_t bd = rgb565(56, 68, 100);
     uint16_t fg = Col::CREAM;
@@ -613,15 +613,15 @@ void renderQuiz(uint32_t now) {
       bg = Col::PANEL_SEL; bd = Col::YELLOW; fg = Col::YELLOW;
     }
 
-    disp.fillRoundRect(4, ry, 152, 14, bg);
-    disp.roundRect(4, ry, 152, 14, bd);
+    disp.fillRoundRect(4, ry, 152, 15, bg);
+    disp.roundRect(4, ry, 152, 15, bd);
     disp.drawAsciiStr(9, ry + 4, TAGS[i], bd, 1);
-    disp.drawText(20, ry + 1, VOCAB_LIST[quiz.optIdx[i]].cn, fg);
+    disp.drawText(20, ry + 2, VOCAB_LIST[quiz.optIdx[i]].cn, fg);
   }
 
-  // Footer / Feedback bar (y=115..127)
+  // Footer / Feedback bar (y=113..127)
   if (quiz.answered) {
-    disp.fillRect(0, 115, SCREEN_W, 13, quiz.wasCorrect ? Col::DARK_GREEN : Col::DARK_RED);
+    disp.fillRect(0, 113, SCREEN_W, 15, quiz.wasCorrect ? Col::DARK_GREEN : Col::DARK_RED);
     disp.drawTextCentered(115, quiz.toast, Col::WHITE);
   } else {
     disp.drawTextCentered(115, "上下选 A确认 B返回", Col::WARM_GRAY);
@@ -709,11 +709,11 @@ void renderInteract(uint32_t now) {
   for (int i = 0; i < 3; ++i) {
     int ry = 73 + i * 17;
     bool sel = (i == interactIdx);
-    disp.fillRoundRect(5, ry, 150, 15, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
-    disp.roundRect(5, ry, 150, 15, sel ? Col::YELLOW : Col::BORDER);
-    disp.drawText(10, ry + 1, NAMES[i], sel ? Col::YELLOW : Col::WHITE);
+    disp.fillRoundRect(5, ry, 150, 16, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
+    disp.roundRect(5, ry, 150, 16, sel ? Col::YELLOW : Col::BORDER);
+    disp.drawText(10, ry + 2, NAMES[i], sel ? Col::YELLOW : Col::WHITE);
     int dw = disp.measureUtf8(DESCS[i]);
-    disp.drawText(150 - dw, ry + 1, DESCS[i], sel ? Col::CYAN : Col::WARM_GRAY);
+    disp.drawText(150 - dw, ry + 2, DESCS[i], sel ? Col::CYAN : Col::WARM_GRAY);
   }
 }
 
@@ -721,7 +721,7 @@ void renderStats(uint32_t now) {
   disp.clear(Col::PANEL_BG);
 
   disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
-  disp.drawText(4, 1, "成长图鉴与设置", Col::YELLOW);
+  disp.drawText(4, 2, "成长图鉴与设置", Col::YELLOW);
 
   // Stats overview card (y=18..68)
   disp.fillRoundRect(4, 18, 152, 50, Col::PANEL_CARD);
@@ -735,7 +735,7 @@ void renderStats(uint32_t now) {
   disp.drawText(8, 36, line2, Col::CYAN);
   disp.drawText(8, 51, line3, Col::CREAM);
 
-  // 3 Interactive settings rows (y=72..124)
+  // 3 Interactive settings rows (y=72..122)
   const char* rowTxt[3];
   rowTxt[0] = pet.wrongOnlyMode ? "词库: 错词本" : "词库: 全词库";
   rowTxt[1] = sfx.enabled ? "音效: 开" : "音效: 关";
@@ -744,9 +744,9 @@ void renderStats(uint32_t now) {
   for (int i = 0; i < 3; ++i) {
     int ry = 72 + i * 17;
     bool sel = (i == statsIdx);
-    disp.fillRoundRect(4, ry, 152, 15, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
-    disp.roundRect(4, ry, 152, 15, sel ? Col::YELLOW : Col::BORDER);
-    disp.drawText(10, ry + 1, rowTxt[i], (i == 2 && sel) ? Col::RED : (sel ? Col::YELLOW : Col::CREAM));
+    disp.fillRoundRect(4, ry, 152, 16, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
+    disp.roundRect(4, ry, 152, 16, sel ? Col::YELLOW : Col::BORDER);
+    disp.drawText(10, ry + 2, rowTxt[i], (i == 2 && sel) ? Col::RED : (sel ? Col::YELLOW : Col::CREAM));
   }
 
   // Long-press progress bar when holding A on reset row
