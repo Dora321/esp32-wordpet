@@ -189,6 +189,15 @@
         <div class="activity" id="activity" role="list" aria-label="每日答题量"></div>
         <div class="activity-caption muted"><span>29 天前</span><span>今天</span></div>
       </article>
+      <article class="card full">
+        <div class="heading"><h2>整机存档备份与还原 (.wpb)</h2><span class="muted" id="backupStatus">含宠物、家具、图鉴、词盒与日志</span></div>
+        <div class="actions">
+          <button data-device id="backupBtn" class="primary" disabled>一键备份存档 (.wpb)</button>
+          <button data-device id="restoreBtn" disabled>从 .wpb 文件还原</button>
+          <input id="restoreFile" type="file" accept=".wpb" hidden>
+        </div>
+        <progress id="backupProgress" aria-label="存档传输进度" max="1" value="0" style="margin-top:10px"></progress>
+      </article>
     </section>
     <section id="weak" role="tabpanel" aria-labelledby="tab-weak" hidden>
       <article class="card">
@@ -271,7 +280,8 @@
           size: "词库大小不符", args: "参数无效", fs: "掌机存储写入失败",
           pack: "词库未通过掌机验证", select: "找不到词库或无法切换",
           delete: "找不到词库或无法删除", cmd: "当前固件不支持此指令",
-          unsupported: "当前固件未启用这项功能"
+          unsupported: "当前固件未启用这项功能", backup: "存档文件损坏或格式不匹配",
+          mem: "掌机内存不足"
         };
         super(messages[code] || "掌机返回错误（" + code + "）");
         this.code = code;
@@ -302,6 +312,16 @@
       }
 
       async exportCsv() { return this.fetch("/api/export.csv", {}, 30000, true); }
+
+      async exportBackup() {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+        try {
+          const r = await fetch("/api/backup.wpb", { signal: controller.signal, cache: "no-store" });
+          if (!r.ok) throw new LinkError("导出存档失败 (HTTP " + r.status + ")。");
+          return new Uint8Array(await r.arrayBuffer());
+        } finally { clearTimeout(timer); }
+      }
 
       async fetch(path, options, timeout, csv = false) {
         const controller = new AbortController();
@@ -336,14 +356,14 @@
       async connect() {
         this.port = await navigator.serial.requestPort();
         await this.port.open({ baudRate: 115200 });
-        await this.port.setSignals({ dataTerminalReady: false, requestToSend: false });
+        // GD32 USB-CDC on XiaoMiao requires DTR=true, RTS=false for bidirectional UART without resetting ESP32.
+        await this.port.setSignals({ dataTerminalReady: true, requestToSend: false });
         this.reader = this.port.readable.getReader();
         this.reading = this.readLines(this.reader);
         try {
           return await this.request("PING", {}, 2200);
         } catch (error) {
           if (!(error instanceof LinkError) || !this.reader) throw error;
-          // Opening the port can briefly restart some USB bridges.
           return this.request("PING");
         }
       }
@@ -362,6 +382,17 @@
 
       async exportCsv() { return this.exchange("EXPORT_CSV", {}, 30000); }
 
+      async exportBackup() {
+        const res = await this.request("BACKUP_EXPORT", {}, 15000);
+        const raw = atob(res.b64 || "");
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        if (bytes.length !== res.size || crc32(bytes) !== res.crc32) {
+          throw new LinkError("备份传输校验失败，请重试。");
+        }
+        return bytes;
+      }
+
       exchange(cmd, args, timeout) {
         if (this.closed || !this.port?.writable) throw new LinkError("USB 已断开。");
         if (this.pending) throw new LinkError("串口正在处理上一条指令。");
@@ -369,7 +400,7 @@
           const request = { cmd, args, resolve, reject, csv: null };
           request.timer = setTimeout(() => {
             this.settle(new LinkError("掌机回复超时。"));
-            if (cmd !== "PACK_CHUNK" && cmd !== "PING") this.onDrop("USB 回复超时，请重新连接掌机。");
+            if (cmd !== "PACK_CHUNK" && cmd !== "BACKUP_CHUNK" && cmd !== "PING") this.onDrop("USB 回复超时，请重新连接掌机。");
           }, timeout);
           this.pending = request;
           this.write(cmd, args).catch(() => {
@@ -382,7 +413,7 @@
       async write(cmd, args) {
         const writer = this.port.writable.getWriter();
         try {
-          await writer.write(encoder.encode("@WP " + JSON.stringify({ cmd, ...args }) + "\n"));
+          await writer.write(encoder.encode("\n@WP " + JSON.stringify({ cmd, ...args }) + "\n"));
         } finally {
           writer.releaseLock();
         }
@@ -982,6 +1013,71 @@
       });
       byId("sampleButtons").append(button);
     }
+
+    async function restoreBackupBytes(link, bytes) {
+      if (bytes.length < 24 || String.fromCharCode(...bytes.subarray(0, 4)) !== "WPB1") {
+        throw new Error("不是有效的 WordPet 存档文件 (.wpb)。");
+      }
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const payloadLen = dv.getUint32(12, true);
+      const payloadCrc = dv.getUint32(16, true);
+      if (20 + payloadLen !== bytes.length || crc32(bytes.subarray(20)) !== payloadCrc) {
+        throw new Error("存档文件 CRC 校验失败，文件可能已损坏。");
+      }
+      const prog = byId("backupProgress");
+      const status = byId("backupStatus");
+      const size = bytes.length;
+      const chunks = Math.ceil(size / 192);
+      prog.max = size; prog.value = 0;
+      status.textContent = "正在上传存档…";
+      await link.request("BACKUP_BEGIN", { size, crc32: crc32(bytes) });
+      for (let seq = 0; seq < chunks; seq++) {
+        const chunk = bytes.subarray(seq * 192, (seq + 1) * 192);
+        const payload = { seq, b64: btoa(String.fromCharCode(...chunk)), crc: crc32(chunk) };
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const ack = await link.request("BACKUP_CHUNK", payload, 3600);
+            if (ack.seq !== seq) throw new LinkError("存档分块序号不匹配。");
+            break;
+          } catch (error) {
+            const retryable = error instanceof LinkError || error.code === "crc";
+            if (attempt === 3 || !retryable || transport !== link) throw error;
+            await new Promise(r => setTimeout(r, 80 * (attempt + 1)));
+          }
+        }
+        prog.value = Math.min((seq + 1) * 192, size);
+        status.textContent = "还原分块 " + (seq + 1) + "/" + chunks;
+      }
+      status.textContent = "掌机正在校验并写入存档…";
+      await link.request("BACKUP_END", {}, 15000);
+      status.textContent = "存档还原成功！";
+      await refresh(link);
+      notice("整机存档已成功还原。");
+    }
+
+    byId("backupBtn").addEventListener("click", () => deviceAction(async link => {
+      const status = byId("backupStatus");
+      status.textContent = "正在从掌机读取完整存档…";
+      const bytes = await link.exportBackup();
+      const name = "WordPet-Backup-" + new Date().toISOString().slice(0, 10) + ".wpb";
+      download(bytes, "application/octet-stream", name);
+      status.textContent = "已备份 " + bytes.length + " 字节";
+      notice("整机存档已下载：" + name);
+    }));
+    byId("restoreBtn").addEventListener("click", () => {
+      const input = byId("restoreFile");
+      input.value = "";
+      input.click();
+    });
+    byId("restoreFile").addEventListener("change", event => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      void deviceAction(async link => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!confirm("确定用「" + file.name + "」覆盖当前掌机进度并还原吗？")) return;
+        await restoreBackupBytes(link, bytes);
+      });
+    });
 
     byId("connect").addEventListener("click", toggleConnection);
     byId("sync").addEventListener("click", () => deviceAction(async link => {

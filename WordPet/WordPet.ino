@@ -3,14 +3,21 @@
 #include <string.h>
 
 #include "vocab_data.h"
+#include "vocab_pack.h"
 #include "display_st7735.h"
 #include "sound.h"
 #include "sprites.h"
+#include "sprites_v3.h"
 #include "monsters.h"
 #include "juice.h"
 #include "input_v2.h"
 #include "wordpet_engine.h"
 #include "storage_v2.h"
+#include "gameplay_v3.h"
+#include "backup_v3.h"
+#include "companion_proto.h"
+#include "wifi_portal.h"
+#include "espnow_multi.h"
 
 // ---------------- Hardware Sensors (Xueersi XiaoMiao ESP32) ----------------
 constexpr int PIN_LIGHT_ADC = 36;
@@ -26,53 +33,54 @@ void initSensors() {
   analogSetAttenuation(ADC_11db);
 }
 
-void updateSensors(uint32_t now) {
-  if (now - lastSensorMs < 800) return;
+void updateSensors(uint32_t now, bool fastLight) {
+  const uint32_t interval = fastLight ? 50 : 800;
+  if (now - lastSensorMs < interval) return;
   lastSensorMs = now;
 
-  int lSum = 0, tSum = 0;
-  for (int i = 0; i < 4; ++i) {
-    lSum += analogRead(PIN_LIGHT_ADC);
-    tSum += analogRead(PIN_TEMP_ADC);
-  }
+  int lSum = 0;
+  for (int i = 0; i < 4; ++i) lSum += analogRead(PIN_LIGHT_ADC);
   sensorLight = lSum / 4;
-  int tAdc = tSum / 4;
 
-  if (!isNightMode && sensorLight < 450) isNightMode = true;
-  else if (isNightMode && sensorLight > 650) isNightMode = false;
+  if (!fastLight) {
+    if (!isNightMode && sensorLight < 450) isNightMode = true;
+    else if (isNightMode && sensorLight > 650) isNightMode = false;
 
-  if (tAdc > 50 && tAdc < 4045) {
-    float v = tAdc * (3.3f / 4095.0f);
-    float r = 10000.0f * v / (3.3f - v);
-    float temp = 1.0f / (logf(r / 10000.0f) / 3950.0f + 1.0f / 298.15f) - 273.15f;
-    if (temp > -20.0f && temp < 80.0f) {
-      sensorTempC = sensorTempC * 0.7f + temp * 0.3f;
+    int tSum = 0;
+    for (int i = 0; i < 4; ++i) tSum += analogRead(PIN_TEMP_ADC);
+    int tAdc = tSum / 4;
+    if (tAdc > 50 && tAdc < 4045) {
+      float v = tAdc * (3.3f / 4095.0f);
+      float r = 10000.0f * v / (3.3f - v);
+      float temp = 1.0f / (logf(r / 10000.0f) / 3950.0f + 1.0f / 298.15f) - 273.15f;
+      if (temp > -20.0f && temp < 80.0f) {
+        sensorTempC = sensorTempC * 0.7f + temp * 0.3f;
+      }
     }
   }
 }
 
 // ---------------- Core Subsystems ----------------
-static DisplayST7735 disp;
-static SoundEngine   sfx;
-static InputV2       input;
-static JuiceEngine   juice;
-static WordPetEngine engine;
-static StorageV2     storage;
-static uint32_t      vocabPackCrc = 0;
+static DisplayST7735  disp;
+static SoundEngine    sfx;
+static InputV2        input;
+static JuiceEngine    juice;
+static VocabProvider  vocab;
+static WordPetEngine  engine;
+static StorageV2      storage;
+static GameplayV3     gp3;
+static DayLogRing     dayLog;
+static CompanionProto companion;
+static WifiPortal     wifiPortal;
+static EspNowMulti    multi;
 
-uint32_t wpRng() {
-  return esp_random();
-}
+static uint32_t wpRng() { return esp_random(); }
 
-uint32_t computePackCrc() {
-  uint32_t crc = 0x12345678u;
-  for (uint16_t i = 0; i < VOCAB_COUNT; ++i) {
-    const VocabWord& w = VOCAB_LIST[i];
-    crc ^= wpCrc32(reinterpret_cast<const uint8_t*>(w.en), strlen(w.en));
-    crc = (crc << 5) | (crc >> 27);
-    crc ^= wpCrc32(reinterpret_cast<const uint8_t*>(w.cnShort), strlen(w.cnShort)) ^ w.posId;
-  }
-  return crc;
+// Simple deterministic PRNG for ESP-NOW synchronized duels
+static uint32_t duelPrngState = 1;
+static uint32_t duelRng() {
+  duelPrngState = duelPrngState * 1664525u + 1013904223u;
+  return duelPrngState;
 }
 
 // ---------------- Screen & UI State ----------------
@@ -85,27 +93,46 @@ enum ScreenId : uint8_t {
   SCR_SHOP,
   SCR_STATS,
   SCR_EVOLVE,
-  SCR_SCREENSAVER
+  SCR_SCREENSAVER,
+  SCR_RESCUE,
+  SCR_BOSS,
+  SCR_TRUEFALSE,
+  SCR_SYLLABLE,
+  SCR_WIFI,
+  SCR_MULTI
 };
 
-static ScreenId curScreen       = SCR_HOME;
-static int      homeTab         = 0; // 0=远征, 1=闪卡, 2=商店, 3=图鉴
-static int      shopIdx         = 0; // 0..3
-static int      statsPage       = 0; // 0=成长/词盒, 1=设置/自由练
-static int      settingsIdx     = 0; // 0..5
+static ScreenId curScreen        = SCR_HOME;
+static int      homeTab          = 0; // 0=远征/救援, 1=闪卡, 2=商店, 3=图鉴
+static int      shopTab          = 0; // 0=零食, 1=房间装扮
+static int      shopIdx          = 0; // 0..3
+static int      statsPage        = 0; // 0=成长词盒, 1=词怪图鉴, 2=玩法与联机
+static int      codexCursor      = 0;
+static int      menuIdx          = 0;
 
-static PetMoodAnim petAnim      = ANIM_IDLE;
-static uint32_t    petAnimUntil = 0;
+static PetMoodAnim petAnim       = ANIM_IDLE;
+static uint32_t    petAnimUntil  = 0;
 static uint32_t    lastPetHeadMs = 0;
 static uint32_t    lastBubbleMs  = 0;
 static uint32_t    lastUptimeTickMs = 0;
 static char        speechText[48] = "出发每日远征吧!";
 static uint32_t    speechUntil    = 0;
 static bool        screensaverLowFreq = false;
+static uint32_t    syncBootMillis = 0;
+
+// Visiting friend kitty overlay on Home
+static bool     friendActive = false;
+static uint8_t  friendStage = 1, friendBranch = 0;
+static uint32_t friendUntilMs = 0;
 
 static constexpr uint32_t SCREENSAVER_IDLE_MS = 90000;
 
-// Particles on Home / Shop
+uint32_t currentEpoch(uint32_t nowMs) {
+  if (engine.day.lastSyncEpoch == 0) return 0;
+  return engine.day.lastSyncEpoch + (nowMs - syncBootMillis) / 1000u;
+}
+
+// Particles
 struct Particle {
   float x, y, vx, vy;
   uint8_t type; // 0=heart, 1=star, 2=fish
@@ -132,10 +159,7 @@ void spawnParticle(float x, float y, uint8_t type) {
 void updateParticles(uint32_t now) {
   for (int i = 0; i < 10; ++i) {
     if (!particles[i].active) continue;
-    if (now - particles[i].bornMs >= particles[i].lifeMs) {
-      particles[i].active = false;
-      continue;
-    }
+    if (now - particles[i].bornMs >= particles[i].lifeMs) { particles[i].active = false; continue; }
     particles[i].x += particles[i].vx;
     particles[i].y += particles[i].vy;
   }
@@ -144,20 +168,10 @@ void updateParticles(uint32_t now) {
 void drawParticles() {
   for (int i = 0; i < 10; ++i) {
     if (!particles[i].active) continue;
-    int px = static_cast<int>(particles[i].x);
-    int py = static_cast<int>(particles[i].y);
+    int px = static_cast<int>(particles[i].x), py = static_cast<int>(particles[i].y);
     if (particles[i].type == 0) drawPixelArt(disp, px, py, ICON_HEART, 8, 7, 1, 1);
     else if (particles[i].type == 1) drawPixelArt(disp, px, py, ICON_STAR, 7, 7, 1, 1);
     else drawPixelArt(disp, px, py, ICON_FISH, 10, 7, 1, 1);
-  }
-}
-
-const char* getStageName(uint8_t stage) {
-  switch (stage) {
-    case 0: return "词蛋";
-    case 1: return "幼年小喵";
-    case 2: return "学霸喵";
-    default: return "魔法喵";
   }
 }
 
@@ -172,13 +186,22 @@ void setPetAnim(PetMoodAnim a, uint32_t durMs) {
   petAnimUntil = millis() + durMs;
 }
 
-// ---------------- Quiz Runtime State ----------------
+void flushAllSaves(uint32_t now, bool force) {
+  if (force || storage.shouldFlush(now, false)) {
+    gp3.recordSeen(currentEpoch(now));
+    storage.flush(engine, vocab.packCrc, now, force);
+    gp3.flush();
+  }
+}
+
+// ---------------- Quiz / Rescue / Boss / Sprint / Syllable States ----------------
 struct QuizView {
   uint16_t     wordIdx = 0;
+  VocabView    word{};
   QuestionType qType = Q_EN_TO_CN;
-  char         promptText[24] = "";
-  char         optText[4][24]{};
-  uint8_t      slotToOpt[4] = {0, 1, 2, 3}; // indexed by CrossSlot (UP, RIGHT, DOWN, LEFT)
+  char         promptText[36] = "";
+  char         optText[4][28]{};
+  uint8_t      slotToOpt[4] = {0, 1, 2, 3};
   uint8_t      correctSlot = 0;
   bool         fallbackList = false;
   int          listCursor = 0;
@@ -187,142 +210,450 @@ struct QuizView {
   bool         wasCorrect = false;
   bool         wasDontKnow = false;
   uint8_t      chosenSlot = 0;
+  uint32_t     questionShownAt = 0;
   uint32_t     answeredAt = 0;
   bool         monsterHurt = false;
   bool         monsterTamed = false;
-  uint8_t      shownHp = 1;
-  uint8_t      shownMaxHp = 1;
-  uint8_t      shownCombo = 0;
+  uint8_t      shownHp = 1, shownMaxHp = 1, shownCombo = 0;
   uint32_t     feverUntil = 0;
   char         statusMsg[36] = "";
   uint16_t     statusCol = Col::WARM_GRAY;
 };
 static QuizView qv;
 
-// Evolution celebration state
-static uint8_t  evolveFromStage = 0;
-static uint8_t  evolveToStage = 1;
+static RescueState rescue;
+static BossBattle  boss;
+static uint32_t    bossDodgeFxUntil = 0;
+static char        bossToast[36] = "";
+
+// 60s True/False Sprint
+struct SprintState {
+  TrueFalsePuzzle puzzle{};
+  VocabView       word{};
+  VocabView       meaningWord{};
+  uint32_t        endAtMs = 0;
+  uint16_t        score = 0, total = 0;
+  uint8_t         combo = 0;
+  bool            finished = false;
+  bool            answered = false;
+  bool            wasCorrect = false;
+  uint32_t        answeredAt = 0;
+};
+static SprintState sprint;
+
+// 3-Chunk Syllable Practice
+struct SyllableScreen {
+  VocabView      word{};
+  SyllablePuzzle puzzle{};
+  uint16_t       wordIdx = 0;
+  bool           solved = false;
+  bool           wrongFlash = false;
+  uint32_t       flashUntil = 0;
+  uint16_t       cleared = 0;
+};
+static SyllableScreen syl;
+
+// ESP-NOW Multiplayer Screen
+enum MultiMode : uint8_t { MULTI_LOBBY = 0, MULTI_DUEL, MULTI_DUEL_RESULT };
+struct MultiScreen {
+  MultiMode mode = MULTI_LOBBY;
+  uint32_t  seed = 0;
+  uint8_t   round = 0;
+  uint8_t   myScore = 0, peerScore = 0;
+  bool      roundLocked = false;
+  char      notice[36] = "正在搜索附近掌机...";
+  uint32_t  noticeUntil = 0;
+};
+static MultiScreen ms;
+
+// Evolution celebration
+static uint8_t  evolveFromStage = 0, evolveToStage = 1;
 static ScreenId evolveReturnScreen = SCR_HOME;
 static uint32_t evolveStartMs = 0;
-
-// Flashcard deck view state
 static bool     cardFlipped = false;
-static uint32_t cardFeedbackUntil = 0;
-static char     cardFeedback[28] = "";
 
-// ---------------- Quiz Question Preparation ----------------
+// ---------------- Cross-Layout Question Builder ----------------
+void buildCrossQuestionForWord(uint16_t wordIdx, QuestionType qType, uint32_t (*rngFn)(), uint32_t now) {
+  qv.wordIdx = wordIdx;
+  vocab.getWord(wordIdx, qv.word);
+  qv.qType = qType;
+  qv.answered = false;
+  qv.wasCorrect = false;
+  qv.wasDontKnow = false;
+  qv.monsterHurt = false;
+  qv.monsterTamed = false;
+  qv.listCursor = 0;
+  qv.questionShownAt = now;
+  strncpy(qv.statusMsg, "方向选 A不会 B退", sizeof(qv.statusMsg) - 1);
+  qv.statusCol = Col::WARM_GRAY;
+
+  uint16_t widths[4] = {0, 0, 0, 0};
+  VocabView dist{};
+
+  if (qType == Q_EN_TO_CN) {
+    strncpy(qv.promptText, qv.word.en, sizeof(qv.promptText) - 1);
+    qv.promptText[sizeof(qv.promptText) - 1] = '\0';
+    strncpy(qv.optText[0], qv.word.cnShort, sizeof(qv.optText[0]) - 1);
+    for (int i = 0; i < 3; ++i) {
+      vocab.getWord(qv.word.distractors[i], dist);
+      strncpy(qv.optText[i + 1], dist.cnShort, sizeof(qv.optText[i + 1]) - 1);
+    }
+    for (int i = 0; i < 4; ++i) {
+      qv.optText[i][sizeof(qv.optText[i]) - 1] = '\0';
+      widths[i] = static_cast<uint16_t>(disp.measureUtf8(qv.optText[i]));
+    }
+    assignCrossSlots(widths, 0, rngFn, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 120);
+  } else if (qType == Q_CN_TO_EN) {
+    strncpy(qv.promptText, qv.word.cnFull, sizeof(qv.promptText) - 1);
+    qv.promptText[sizeof(qv.promptText) - 1] = '\0';
+    strncpy(qv.optText[0], qv.word.en, sizeof(qv.optText[0]) - 1);
+    for (int i = 0; i < 3; ++i) {
+      vocab.getWord(qv.word.distractors[i], dist);
+      strncpy(qv.optText[i + 1], dist.en, sizeof(qv.optText[i + 1]) - 1);
+    }
+    for (int i = 0; i < 4; ++i) {
+      qv.optText[i][sizeof(qv.optText[i]) - 1] = '\0';
+      widths[i] = static_cast<uint16_t>(strlen(qv.optText[i]) * 6);
+    }
+    assignCrossSlots(widths, 0, rngFn, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 72);
+  } else {
+    strncpy(qv.promptText, qv.word.en, sizeof(qv.promptText) - 1);
+    qv.promptText[sizeof(qv.promptText) - 1] = '\0';
+    size_t len = strlen(qv.promptText);
+    uint8_t bp = (qv.word.blankPos < len) ? qv.word.blankPos : (len > 1 ? 1 : 0);
+    char correctCh = qv.promptText[bp];
+    qv.promptText[bp] = '_';
+    qv.optText[0][0] = correctCh; qv.optText[0][1] = '\0';
+    for (int i = 0; i < 3; ++i) {
+      qv.optText[i + 1][0] = qv.word.blankWrong[i];
+      qv.optText[i + 1][1] = '\0';
+    }
+    for (int i = 0; i < 4; ++i) widths[i] = 12;
+    assignCrossSlots(widths, 0, rngFn, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 72);
+  }
+  input.lockCross(now, 250);
+}
+
 void prepareCurrentQuestion(uint32_t now) {
   const ExpeditionItem* item = engine.currentItem();
   if (!item) {
     curScreen = engine.expeditionFinished ? SCR_SUMMARY : SCR_HOME;
     return;
   }
-
-  // Show new-word intro flashcard once before fighting a 3-HP new monster
   if (engine.mode == WordPetEngine::DAILY_EXPEDITION && item->isNew && !item->flashcardDone) {
+    vocab.getWord(item->wordIdx, qv.word);
     curScreen = SCR_NEW_INTRO;
     input.lockCross(now, 250);
     return;
   }
-
   curScreen = SCR_QUIZ;
-  qv.wordIdx = item->wordIdx;
-  qv.qType = engine.currentQuestionType();
-  qv.answered = false;
-  qv.wasCorrect = false;
-  qv.wasDontKnow = false;
-  qv.monsterHurt = false;
-  qv.monsterTamed = false;
   qv.shownHp = item->hp;
   qv.shownMaxHp = item->maxHp;
-  qv.listCursor = 0;
-  strncpy(qv.statusMsg, "方向选 A不会 B退", sizeof(qv.statusMsg) - 1);
-  qv.statusCol = Col::WARM_GRAY;
-
-  const VocabWord& w = VOCAB_LIST[qv.wordIdx];
-  uint16_t widths[4] = {0, 0, 0, 0};
-
-  if (qv.qType == Q_EN_TO_CN) {
-    strncpy(qv.promptText, w.en, sizeof(qv.promptText) - 1);
-    qv.promptText[sizeof(qv.promptText) - 1] = '\0';
-
-    strncpy(qv.optText[0], w.cnShort, sizeof(qv.optText[0]) - 1);
-    for (int i = 0; i < 3; ++i) {
-      uint16_t dIdx = w.distractors[i] < VOCAB_COUNT ? w.distractors[i] : ((qv.wordIdx + i + 1) % VOCAB_COUNT);
-      strncpy(qv.optText[i + 1], VOCAB_LIST[dIdx].cnShort, sizeof(qv.optText[i + 1]) - 1);
-    }
-    for (int i = 0; i < 4; ++i) {
-      qv.optText[i][sizeof(qv.optText[i]) - 1] = '\0';
-      widths[i] = static_cast<uint16_t>(disp.measureUtf8(qv.optText[i]));
-    }
-    assignCrossSlots(widths, 0, wpRng, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 120);
-  } else if (qv.qType == Q_CN_TO_EN) {
-    strncpy(qv.promptText, w.cnFull, sizeof(qv.promptText) - 1);
-    qv.promptText[sizeof(qv.promptText) - 1] = '\0';
-
-    strncpy(qv.optText[0], w.en, sizeof(qv.optText[0]) - 1);
-    for (int i = 0; i < 3; ++i) {
-      uint16_t dIdx = w.distractors[i] < VOCAB_COUNT ? w.distractors[i] : ((qv.wordIdx + i + 1) % VOCAB_COUNT);
-      strncpy(qv.optText[i + 1], VOCAB_LIST[dIdx].en, sizeof(qv.optText[i + 1]) - 1);
-    }
-    for (int i = 0; i < 4; ++i) {
-      qv.optText[i][sizeof(qv.optText[i]) - 1] = '\0';
-      widths[i] = static_cast<uint16_t>(strlen(qv.optText[i]) * 6);
-    }
-    assignCrossSlots(widths, 0, wpRng, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 72);
-  } else {
-    // Q_FILL_BLANK: show word with blankPos replaced by '_' and 4 letter options
-    strncpy(qv.promptText, w.en, sizeof(qv.promptText) - 1);
-    qv.promptText[sizeof(qv.promptText) - 1] = '\0';
-    size_t len = strlen(qv.promptText);
-    uint8_t bp = (w.blankPos < len) ? w.blankPos : (len > 1 ? 1 : 0);
-    char correctCh = qv.promptText[bp];
-    qv.promptText[bp] = '_';
-
-    qv.optText[0][0] = correctCh; qv.optText[0][1] = '\0';
-    for (int i = 0; i < 3; ++i) {
-      qv.optText[i + 1][0] = w.blankWrong[i];
-      qv.optText[i + 1][1] = '\0';
-    }
-    for (int i = 0; i < 4; ++i) widths[i] = 12;
-    assignCrossSlots(widths, 0, wpRng, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 72);
-  }
-
-  input.lockCross(now, 250);
+  buildCrossQuestionForWord(item->wordIdx, engine.currentQuestionType(), wpRng, now);
 }
 
-void beginDailyExpedition(uint32_t now) {
-  uint16_t n = engine.startDailyExpedition(VOCAB_COUNT, wpRng);
-  if (n == 0) {
-    setSpeech("今天词都学完啦!", 2500);
-    return;
+// ---------------- Companion Protocol Hooks (WebSerial + SoftAP) ----------------
+bool switchActivePack(uint8_t packId, uint32_t now) {
+  if (packId == 0) {
+    vocab.useBuiltIn();
+  } else {
+    if (!vocab.loadFromLittleFS(packId)) return false;
   }
+  engine.cfg.activePack = vocab.activePackId;
+  if (!storage.load(engine, vocab.wordCount, vocab.packCrc, now)) {
+    // Preserve pet/day/stat/cfg across pack switch while initializing clean word states for new pack!
+    PetSaveV2 keepPet = engine.pet;
+    DaySaveV2 keepDay = engine.day;
+    StatSaveV2 keepStat = engine.stat;
+    CfgSaveV2 keepCfg = engine.cfg;
+    engine.reset(vocab.wordCount);
+    engine.pet = keepPet;
+    engine.day = keepDay;
+    engine.stat = keepStat;
+    engine.cfg = keepCfg;
+    engine.cfg.activePack = vocab.activePackId;
+    storage.flush(engine, vocab.packCrc, now, true);
+  }
+  return true;
+}
+
+void hookGetSnapshot(void*, CompanionSnapshot& out) {
+  out = {};
+  out.studyDay = engine.day.studyDay;
+  out.totalDays = engine.day.totalDays;
+  out.fish = engine.pet.fish;
+  out.lv = engine.pet.lv;
+  out.vocabCount = vocab.wordCount;
+  out.dueCount = engine.countDueWords();
+  out.overdueCount = engine.countOverdueWords();
+  out.monstersTamed = gp3.countTamedMonsters(vocab.wordCount);
+  out.answered = engine.stat.answered;
+  out.correct = engine.stat.correct;
+  out.lastSyncEpoch = currentEpoch(millis());
+  out.tzMin = engine.day.tzMin;
+  out.stage = engine.pet.stage;
+  out.branch = engine.pet.branch;
+  out.hunger = engine.pet.hunger;
+  out.mood = engine.pet.mood;
+  out.activePack = vocab.activePackId;
+  out.decoOwned = gp3.save.decoOwned;
+  out.decoEquipped = gp3.save.decoEquipped;
+  out.bossWins = gp3.save.bossWins;
+  for (uint16_t i = 0; i < vocab.wordCount; ++i) out.boxCounts[engine.words[i].box & 7]++;
+  strncpy(out.packName, vocab.packName, sizeof(out.packName) - 1);
+  out.tempC = sensorTempC;
+  out.lightAdc = sensorLight;
+}
+
+uint8_t hookGetWeakWords(void*, WeakWordItem* out, uint8_t maxItems) {
+  uint16_t idxs[16]{};
+  uint8_t cnt = 0;
+  uint8_t cap = min<uint8_t>(maxItems, 16);
+  for (uint16_t i = 0; i < vocab.wordCount; ++i) {
+    if (engine.words[i].lapses == 0) continue;
+    uint8_t pos = cnt;
+    while (pos > 0 && engine.words[i].lapses > engine.words[idxs[pos - 1]].lapses) --pos;
+    if (pos >= cap) continue;
+    if (cnt < cap) ++cnt;
+    for (uint8_t k = cnt - 1; k > pos; --k) idxs[k] = idxs[k - 1];
+    idxs[pos] = i;
+  }
+  VocabView w{};
+  for (uint8_t i = 0; i < cnt; ++i) {
+    vocab.getWord(idxs[i], w);
+    strncpy(out[i].en, w.en, sizeof(out[i].en) - 1);
+    strncpy(out[i].cnShort, w.cnShort, sizeof(out[i].cnShort) - 1);
+    out[i].box = engine.words[idxs[i]].box;
+    out[i].lapses = engine.words[idxs[i]].lapses;
+  }
+  return cnt;
+}
+
+uint16_t hookGetDayLogs(void*, CompanionLogItem* out, uint16_t maxItems) {
+  uint16_t n = min<uint16_t>(maxItems, static_cast<uint16_t>(dayLog.size()));
+  DayLogEntry e{};
+  for (uint16_t i = 0; i < n; ++i) {
+    dayLog.get(i, e);
+    out[i] = {e.studyDay, e.epoch, e.answered, e.correct, e.newLearned, e.promoted};
+  }
+  return n;
+}
+
+void hookOnSyncTime(void*, uint32_t epoch, int16_t tzMin) {
+  uint32_t now = millis();
+  engine.day.lastSyncEpoch = epoch;
+  engine.day.tzMin = tzMin;
+  syncBootMillis = now;
+  gp3.shouldEnterBox(engine, epoch);
+  gp3.recordSeen(epoch);
+  FestivalInfo fest = detectFestival(epoch, tzMin);
+  if (fest.festival != FEST_NONE) {
+    setSpeech(fest.title, 4500);
+  } else {
+    setSpeech("时间已同步喵!", 2500);
+  }
+  flushAllSaves(now, true);
+}
+
+bool hookOnSelectPack(void*, uint8_t packId) {
+  return switchActivePack(packId, millis());
+}
+
+bool hookOnPackReady(void*, uint8_t packId, const char*) {
+  bool ok = switchActivePack(packId, millis());
+  if (ok) {
+    sfx.playChest();
+    setSpeech("新词书导入成功!", 3500);
+  }
+  return ok;
+}
+
+bool hookOnDeletePack(void*, uint8_t packId) {
+  bool ok = vocab.deleteCustomPack(packId);
+  if (ok && engine.cfg.activePack == packId) {
+    switchActivePack(0, millis());
+  }
+  return ok;
+}
+
+void hookStreamCsv(void*, Print& out) {
+  out.print("en,pos,cnShort,box,lapses,dueDay\n");
+  VocabView w{};
+  for (uint16_t i = 0; i < vocab.wordCount; ++i) {
+    vocab.getWord(i, w);
+    const WordState& ws = engine.words[i];
+    out.printf("%s,%s,%s,%u,%u,%u\n", w.en, w.pos, w.cnShort, ws.box, ws.lapses, ws.dueDay);
+  }
+}
+
+size_t hookExportBackup(void*, uint8_t* out, size_t capacity) {
+  return wp_backup::serializeBackup(engine, gp3.save, dayLog, vocab.packCrc, out, capacity);
+}
+
+bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
+  if (!wp_backup::deserializeBackup(data, size, vocab.wordCount, vocab.packCrc,
+                                    engine, gp3.save, dayLog)) {
+    return false;
+  }
+  const uint32_t now = millis();
+  sfx.enabled = (engine.cfg.sound != 0);
+  syncBootMillis = now;
+  flushAllSaves(now, true);
+  // Rewrite day log file from restored ring entries
+  if (LittleFS.exists("/log/days.bin")) LittleFS.remove("/log/days.bin");
+  DayLogRing copyLogs = dayLog;
+  dayLog = {};
+  DayLogEntry e{};
+  for (size_t i = 0; i < copyLogs.size(); ++i) {
+    if (copyLogs.get(i, e)) dayLog.appendToFile(e);
+  }
+  sfx.playChest();
+  setSpeech("存档已还原喵!", 3500);
+  return true;
+}
+
+void initCompanionHooks() {
+  CompanionHooks h{};
+  h.getSnapshot   = hookGetSnapshot;
+  h.getWeakWords  = hookGetWeakWords;
+  h.getDayLogs    = hookGetDayLogs;
+  h.onSyncTime    = hookOnSyncTime;
+  h.onSelectPack  = hookOnSelectPack;
+  h.onPackReady   = hookOnPackReady;
+  h.onDeletePack  = hookOnDeletePack;
+  h.streamCsv     = hookStreamCsv;
+  h.exportBackup  = hookExportBackup;
+  h.restoreBackup = hookRestoreBackup;
+  companion.begin(h);
+}
+
+// ---------------- Launchers for New Modes ----------------
+void beginDailyExpedition(uint32_t now) {
+  if (engine.pet.flags & PET_FLAG_IN_BOX) {
+    if (rescue.start(engine)) {
+      curScreen = SCR_RESCUE;
+      buildCrossQuestionForWord(rescue.words[rescue.step], Q_EN_TO_CN, wpRng, now);
+      return;
+    }
+  }
+  uint16_t n = engine.startDailyExpedition(vocab.wordCount, wpRng);
+  if (n == 0) { setSpeech("今天词都学完啦!", 2500); return; }
   qv.shownCombo = 0;
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
 }
 
 void beginFreePractice(bool wrongOnly, uint32_t now) {
-  uint16_t n = engine.startFreePractice(VOCAB_COUNT, wrongOnly, wpRng);
-  if (n == 0) {
-    setSpeech(wrongOnly ? "暂无薄弱词!" : "暂无词库!", 2500);
-    curScreen = SCR_HOME;
-    return;
-  }
+  uint16_t n = engine.startFreePractice(vocab.wordCount, wrongOnly, wpRng);
+  if (n == 0) { setSpeech(wrongOnly ? "暂无薄弱词!" : "暂无词库!", 2500); curScreen = SCR_HOME; return; }
   qv.shownCombo = 0;
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
 }
 
-void beginFlashcards() {
-  engine.startFlashcardDeck(VOCAB_COUNT, wpRng);
-  cardFlipped = false;
-  cardFeedbackUntil = 0;
-  cardFeedback[0] = '\0';
-  curScreen = SCR_CARD;
+void beginBossBattle(uint32_t now) {
+  if (!gp3.startBoss(engine, boss, now, wpRng, true)) {
+    setSpeech("魔王暂时休战!", 2000);
+    return;
+  }
+  bossDodgeFxUntil = 0;
+  strncpy(bossToast, boss.weekly() ? "周魔王来袭!" : "魔王练手战!", sizeof(bossToast) - 1);
+  curScreen = SCR_BOSS;
+  buildCrossQuestionForWord(boss.currentWord(), Q_EN_TO_CN, wpRng, now);
 }
 
-// ---------------- Shared Room & Helper Drawing ----------------
+void nextTrueFalse(uint32_t now) {
+  uint16_t idx = wpRng() % vocab.wordCount;
+  vocab.getWord(idx, sprint.word);
+  uint16_t dIdx = sprint.word.distractors[wpRng() % 3];
+  sprint.puzzle = buildTrueFalse(idx, dIdx, wpRng);
+  vocab.getWord(sprint.puzzle.meaningIdx, sprint.meaningWord);
+  sprint.answered = false;
+  input.lockCross(now, 180);
+}
+
+void beginTrueFalseSprint(uint32_t now) {
+  sprint = {};
+  sprint.endAtMs = now + 60000;
+  curScreen = SCR_TRUEFALSE;
+  nextTrueFalse(now);
+}
+
+void nextSyllableWord(uint32_t now) {
+  for (int tries = 0; tries < 60; ++tries) {
+    uint16_t idx = wpRng() % vocab.wordCount;
+    vocab.getWord(idx, syl.word);
+    if (buildSyllablePuzzle(syl.word.en, wpRng, syl.puzzle)) {
+      syl.wordIdx = idx;
+      syl.solved = false;
+      syl.wrongFlash = false;
+      input.lockCross(now, 220);
+      return;
+    }
+  }
+  curScreen = SCR_HOME;
+}
+
+void beginSyllablePractice(uint32_t now) {
+  syl = {};
+  curScreen = SCR_SYLLABLE;
+  nextSyllableWord(now);
+}
+
+void beginWifiPortal() {
+  if (wifiPortal.begin(&companion)) {
+    curScreen = SCR_WIFI;
+    sfx.playSelect();
+  } else {
+    sfx.playWrong();
+    setSpeech("热点启动失败!", 2500);
+  }
+}
+
+void beginMultiplayer(uint32_t now) {
+  if (multi.begin(engine.pet.stage, engine.pet.branch, gp3.save.decoEquipped)) {
+    ms = {};
+    strncpy(ms.notice, "搜索附近掌机中...", sizeof(ms.notice) - 1);
+    curScreen = SCR_MULTI;
+    multi.sendBeacon(now);
+  } else {
+    sfx.playWrong();
+    setSpeech("联机启动失败!", 2500);
+  }
+}
+
+void startDuelWithSeed(uint32_t seed, uint32_t now) {
+  ms.mode = MULTI_DUEL;
+  ms.seed = seed;
+  ms.round = 0;
+  ms.myScore = 0;
+  ms.peerScore = 0;
+  ms.roundLocked = false;
+  duelPrngState = seed ? seed : 1;
+  uint16_t wIdx = duelRng() % vocab.wordCount;
+  buildCrossQuestionForWord(wIdx, Q_EN_TO_CN, duelRng, now);
+  sfx.playBoot();
+}
+
+void nextDuelRound(uint32_t now) {
+  ms.round++;
+  if (ms.round >= 5) {
+    ms.mode = MULTI_DUEL_RESULT;
+    if (ms.myScore >= ms.peerScore) {
+      engine.pet.fish += 3;
+      sfx.playChest();
+      storage.markDirty();
+    } else {
+      sfx.playSelect();
+    }
+    return;
+  }
+  ms.roundLocked = false;
+  uint16_t wIdx = duelRng() % vocab.wordCount;
+  buildCrossQuestionForWord(wIdx, Q_EN_TO_CN, duelRng, now);
+}
+
+// ---------------- Shared Drawing Helpers ----------------
 void drawPetRoom(int topY, int bottomY, uint32_t now) {
   int grassY = bottomY - 17;
   uint16_t sky1 = isNightMode ? Col::SKY_NIGHT  : Col::SKY_DAY;
@@ -362,6 +693,13 @@ void drawPetRoom(int topY, int bottomY, uint32_t now) {
     disp.pixel(x + 2, grassY + 4, gr2);
     disp.pixel(x + 12, grassY + 11, gr2);
   }
+
+  // Room decorations & optional festival banner
+  drawRoomDecorations(disp, gp3.save.decoEquipped, grassY, now, isNightMode);
+  FestivalInfo fest = detectFestival(currentEpoch(now), engine.day.tzMin);
+  if (fest.festival != FEST_NONE) {
+    drawFestivalBanner(disp, static_cast<uint8_t>(fest.festival), topY, now);
+  }
 }
 
 void drawProgressBar(int x, int y, int w, int h, int pct, uint16_t fg, uint16_t bg) {
@@ -376,26 +714,72 @@ void getEvolutionProgress(uint16_t& cur, uint16_t& target) {
   if (engine.pet.stage == 0)      { cur = engine.countWordsInBoxAtLeast(3); target = 30; }
   else if (engine.pet.stage == 1) { cur = engine.countWordsInBoxAtLeast(4); target = 80; }
   else if (engine.pet.stage == 2) { cur = engine.countWordsInBoxAtLeast(5); target = 150; }
-  else                            { cur = engine.countWordsInBoxAtLeast(5); target = VOCAB_COUNT; }
+  else                            { cur = engine.countWordsInBoxAtLeast(5); target = vocab.wordCount; }
 }
 
-// ---------------- Screen Renderers ----------------
+void drawCrossAnswerCards(uint32_t now) {
+  if (!qv.fallbackList) {
+    static constexpr int SX[4] = {2, 81, 2, 2};
+    static constexpr int SY[4] = {41, 61, 93, 61};
+    static constexpr int SW[4] = {156, 77, 156, 77};
+    static constexpr int SH[4] = {18, 30, 18, 30};
+
+    for (uint8_t slot = 0; slot < 4; ++slot) {
+      uint16_t bg = Col::PANEL_CARD;
+      uint16_t bd = Col::BORDER;
+      uint16_t fg = Col::CREAM;
+      bool flashWhite = false;
+      if (qv.answered) {
+        if (slot == qv.correctSlot) {
+          bg = Col::DARK_GREEN; bd = Col::GREEN; fg = Col::WHITE;
+          if (qv.wasCorrect && juice.isHitstop(now)) flashWhite = true;
+        } else if (!qv.wasCorrect && !qv.wasDontKnow && slot == qv.chosenSlot) {
+          bg = Col::DARK_RED; bd = Col::RED; fg = Col::WHITE;
+        }
+      }
+      juice.drawCrossCard(disp, slot, SX[slot], SY[slot], SW[slot], SH[slot], bg, bd, flashWhite);
+      const char* txt = qv.optText[qv.slotToOpt[slot]];
+      if (qv.qType == Q_FILL_BLANK) {
+        disp.drawAsciiFitCentered(SX[slot] + 3, SY[slot] + 1, SW[slot] - 6, SH[slot] - 2, txt, fg, 2);
+      } else if (qv.qType == Q_CN_TO_EN) {
+        disp.drawAsciiFitCentered(SX[slot] + 4, SY[slot] + 1, SW[slot] - 8, SH[slot] - 2, txt, fg, 1);
+      } else {
+        disp.drawTextWrapped2Lines(SX[slot] + 4, SY[slot] + 1, SW[slot] - 8, SH[slot] - 2, txt, fg);
+      }
+    }
+  } else {
+    for (int i = 0; i < 4; ++i) {
+      int ry = 43 + i * 17;
+      uint16_t bg = Col::PANEL_CARD, bd = Col::BORDER, fg = Col::CREAM;
+      if (qv.answered) {
+        if (i == qv.correctSlot) { bg = Col::DARK_GREEN; bd = Col::GREEN; fg = Col::WHITE; }
+        else if (!qv.wasCorrect && !qv.wasDontKnow && i == qv.chosenSlot) { bg = Col::DARK_RED; bd = Col::RED; fg = Col::WHITE; }
+      } else if (i == qv.listCursor) {
+        bg = Col::PANEL_SEL; bd = Col::YELLOW; fg = Col::YELLOW;
+      }
+      disp.fillRoundRect(4, ry, 152, 15, bg);
+      disp.roundRect(4, ry, 152, 15, bd);
+      disp.drawText(10, ry + 2, qv.optText[qv.slotToOpt[i]], fg);
+    }
+  }
+}
+
+// ---------------- Renderers ----------------
 void renderHome(uint32_t now) {
-  // 1. Top HUD bar (y=0..15)
   disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_BG);
   char topLeft[28];
-  snprintf(topLeft, sizeof(topLeft), "D%u %s", engine.day.studyDay, getStageName(engine.pet.stage));
+  snprintf(topLeft, sizeof(topLeft), "D%u %s", engine.day.studyDay, getBranchName(engine.pet.branch, engine.pet.stage));
   disp.drawText(3, 2, topLeft, Col::YELLOW);
 
-  // Fish coins
   drawPixelArt(disp, 86, 4, ICON_FISH, 10, 7, 1, engine.pet.stage);
   char coinBuf[10];
   snprintf(coinBuf, sizeof(coinBuf), "%u", engine.pet.fish);
   disp.drawAsciiStr(98, 5, coinBuf, Col::CYAN, 1);
 
-  // Golden badge or Temp
   char rightBuf[12];
-  if (engine.day.goldenLeft > 0) {
+  if (gp3.isBossReady(engine)) {
+    disp.drawAsciiStr(124, 5, "BOSS!", Col::RED, 1);
+  } else if (engine.day.goldenLeft > 0) {
     snprintf(rightBuf, sizeof(rightBuf), "x2:%u", engine.day.goldenLeft);
     disp.drawAsciiStr(126, 5, rightBuf, Col::GOLD, 1);
   } else {
@@ -403,7 +787,6 @@ void renderHome(uint32_t now) {
     disp.drawAsciiStr(132, 5, rightBuf, Col::CREAM, 1);
   }
 
-  // 2. Pet Room (y=16..81)
   drawPetRoom(16, 82, now);
 
   if (speechText[0]) {
@@ -416,16 +799,25 @@ void renderHome(uint32_t now) {
     disp.drawText(bx + (bw - tw) / 2, 20, speechText, Col::DARK_TEXT);
   }
 
-  PetMoodAnim anim = petAnim;
-  if (now >= petAnimUntil) {
-    if (isNightMode) anim = ANIM_SLEEP;
-    else if (engine.pet.hunger < 25 || engine.pet.mood < 25) anim = ANIM_SAD;
-    else anim = ANIM_IDLE;
+  if (engine.pet.flags & PET_FLAG_IN_BOX) {
+    drawCardboardBoxPet(disp, 80, 78, now);
+  } else {
+    PetMoodAnim anim = petAnim;
+    if (now >= petAnimUntil) {
+      if (isNightMode) anim = ANIM_SLEEP;
+      else if (engine.pet.hunger < 25 || engine.pet.mood < 25) anim = ANIM_SAD;
+      else anim = ANIM_IDLE;
+    }
+    drawPetWithBranch(disp, 80, 77, engine.pet.stage, engine.pet.branch, anim, now, 2);
   }
-  drawPet(disp, 80, 77, engine.pet.stage, anim, now, 2);
+
+  if (friendActive && now < friendUntilMs) {
+    drawFriendKitty(disp, 80, 76, friendStage, friendBranch, now);
+  } else {
+    friendActive = false;
+  }
   drawParticles();
 
-  // 3. Stats Strip (y=82..108)
   disp.fillRect(0, 82, SCREEN_W, 27, Col::PANEL_BG);
   disp.hline(0, 82, SCREEN_W, Col::BORDER);
 
@@ -440,15 +832,14 @@ void renderHome(uint32_t now) {
   int evoPct = min<int>(100, (evoCur * 100) / max<uint16_t>(1, evoTarget));
   disp.drawText(3, 97, "进化", Col::GREEN);
   drawProgressBar(29, 99, 78, 7, evoPct, Col::GREEN, Col::PANEL_CARD);
-
   char eBuf[16];
   snprintf(eBuf, sizeof(eBuf), "%u/%u", evoCur, evoTarget);
   disp.drawAsciiStr(111, 99, eBuf, Col::CREAM, 1);
 
-  // 4. Bottom 4-Tab Bar (y=109..127)
   disp.fillRect(0, 109, SCREEN_W, 19, Col::PANEL_CARD);
   disp.hline(0, 109, SCREEN_W, Col::BORDER);
-  static const char* const TABS[4] = {"远征", "闪卡", "商店", "图鉴"};
+  const char* t0 = (engine.pet.flags & PET_FLAG_IN_BOX) ? "救援" : "远征";
+  const char* TABS[4] = {t0, "闪卡", "商店", "图鉴"};
   for (int i = 0; i < 4; ++i) {
     int tx = i * 40;
     if (i == homeTab) {
@@ -465,7 +856,6 @@ void renderNewIntro(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   const ExpeditionItem* item = engine.currentItem();
   if (!item) return;
-  const VocabWord& w = VOCAB_LIST[item->wordIdx];
 
   disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
   disp.drawText(4, 2, "新词遭遇!", Col::YELLOW);
@@ -476,14 +866,12 @@ void renderNewIntro(uint32_t now) {
   disp.fillRoundRect(6, 19, 148, 86, Col::PANEL_CARD);
   disp.roundRect(6, 19, 148, 86, Col::CYAN);
 
-  drawWordMonster(disp, 122, 24, w.en, w.posId, item->hp, item->maxHp, false, false, now, 2);
+  drawWordMonster(disp, 122, 24, qv.word.en, qv.word.posId, item->hp, item->maxHp, false, false, now, 2);
   drawMonsterHpBar(disp, 124, 46, item->hp, item->maxHp);
-
-  disp.drawAsciiStr(12, 24, w.pos, Col::CYAN, 1);
-  disp.drawAsciiFitCentered(10, 34, 108, 22, w.en, Col::WHITE, 2);
-
+  disp.drawAsciiStr(12, 24, qv.word.pos, Col::CYAN, 1);
+  disp.drawAsciiFitCentered(10, 34, 108, 22, qv.word.en, Col::WHITE, 2);
   disp.hline(14, 60, 132, Col::BORDER);
-  disp.drawTextCentered(67, w.cnFull, Col::YELLOW);
+  disp.drawTextCentered(67, qv.word.cnFull, Col::YELLOW);
   disp.drawTextCentered(86, "记住了就迎战词怪!", Col::GREEN);
 
   bool pulse = ((now / 400) % 2) == 0;
@@ -492,17 +880,15 @@ void renderNewIntro(uint32_t now) {
 
 void renderQuiz(uint32_t now) {
   disp.clear(Col::PANEL_BG);
-  const VocabWord& w = VOCAB_LIST[qv.wordIdx];
   bool feverActive = (qv.feverUntil > now);
-  int feverPct = feverActive ? static_cast<int>((qv.feverUntil - now) * 100 / 10000)
+  uint16_t feverDur = getBranchPerks(engine.pet.branch).feverDurationMs;
+  int feverPct = feverActive ? static_cast<int>((qv.feverUntil - now) * 100 / feverDur)
                              : min<int>(100, qv.shownCombo * 20);
 
-  // 1. HUD 11px (y=0..10)
   disp.fillRect(0, 0, SCREEN_W, 11, Col::PANEL_CARD);
   char hudLeft[16];
   snprintf(hudLeft, sizeof(hudLeft), "%u/%u", engine.itemIndex + 1, max<uint16_t>(1, engine.itemCount));
   disp.drawAsciiStr(3, 2, hudLeft, Col::CREAM, 1);
-
   drawMonsterHpBar(disp, 42, 4, qv.shownHp, qv.shownMaxHp);
 
   if (qv.shownCombo >= 2) {
@@ -514,16 +900,11 @@ void renderQuiz(uint32_t now) {
   disp.drawAsciiStr(114, 2, qTag, Col::PURPLE, 1);
   disp.fillCircle(148, 5, 3, (engine.mode == WordPetEngine::DAILY_EXPEDITION && engine.summary.wasGolden) ? Col::GOLD : Col::GREEN);
 
-  // 2. Prompt Zone 29px (y=11..39)
-  if (feverActive) {
-    juice.drawFeverBackdrop(disp, 11, 29, now);
-  } else {
-    disp.fillRect(0, 11, SCREEN_W, 29, Col::PANEL_BG);
-  }
+  if (feverActive) juice.drawFeverBackdrop(disp, 11, 29, now);
+  else disp.fillRect(0, 11, SCREEN_W, 29, Col::PANEL_BG);
   disp.hline(0, 40, SCREEN_W, Col::BORDER);
 
-  // Monster on right side (x=134, y=13)
-  drawWordMonster(disp, 134, 14, w.en, w.posId, qv.shownHp, qv.shownMaxHp,
+  drawWordMonster(disp, 134, 14, qv.word.en, qv.word.posId, qv.shownHp, qv.shownMaxHp,
                   qv.monsterHurt, qv.monsterTamed, now, 2);
 
   if (qv.qType == Q_EN_TO_CN) {
@@ -531,85 +912,154 @@ void renderQuiz(uint32_t now) {
   } else if (qv.qType == Q_CN_TO_EN) {
     disp.drawTextWrapped2Lines(2, 12, 128, 27, qv.promptText, Col::YELLOW);
   } else {
-    // Fill blank: word with '_' + small CN hint underneath
     disp.drawAsciiFitCentered(2, 12, 128, 16, qv.promptText, Col::WHITE, 2);
-    disp.drawText(6, 27, w.cnShort, Col::CYAN);
+    disp.drawText(6, 27, qv.word.cnShort, Col::CYAN);
   }
 
-  // 3. Answer Zone (y=41..111)
-  if (!qv.fallbackList) {
-    static constexpr int SX[4] = {2, 81, 2, 2};
-    static constexpr int SY[4] = {41, 61, 93, 61};
-    static constexpr int SW[4] = {156, 77, 156, 77};
-    static constexpr int SH[4] = {18, 30, 18, 30};
-
-    for (uint8_t slot = 0; slot < 4; ++slot) {
-      uint16_t bg = Col::PANEL_CARD;
-      uint16_t bd = Col::BORDER;
-      uint16_t fg = Col::CREAM;
-      bool flashWhite = false;
-
-      if (qv.answered) {
-        if (slot == qv.correctSlot) {
-          bg = Col::DARK_GREEN; bd = Col::GREEN; fg = Col::WHITE;
-          if (qv.wasCorrect && juice.isHitstop(now)) flashWhite = true;
-        } else if (!qv.wasCorrect && !qv.wasDontKnow && slot == qv.chosenSlot) {
-          bg = Col::DARK_RED; bd = Col::RED; fg = Col::WHITE;
-        }
-      }
-
-      juice.drawCrossCard(disp, slot, SX[slot], SY[slot], SW[slot], SH[slot], bg, bd, flashWhite);
-      const char* txt = qv.optText[qv.slotToOpt[slot]];
-      if (qv.qType == Q_FILL_BLANK) {
-        disp.drawAsciiFitCentered(SX[slot] + 3, SY[slot] + 1, SW[slot] - 6, SH[slot] - 2, txt, fg, 2);
-      } else if (qv.qType == Q_CN_TO_EN) {
-        disp.drawAsciiFitCentered(SX[slot] + 4, SY[slot] + 1, SW[slot] - 8, SH[slot] - 2, txt, fg, 1);
-      } else {
-        disp.drawTextWrapped2Lines(SX[slot] + 4, SY[slot] + 1, SW[slot] - 8, SH[slot] - 2, txt, fg);
-      }
-    }
-  } else {
-    // Fallback 4-row full-width list for ultra-long custom words
-    for (int i = 0; i < 4; ++i) {
-      int ry = 43 + i * 17;
-      uint16_t bg = Col::PANEL_CARD;
-      uint16_t bd = Col::BORDER;
-      uint16_t fg = Col::CREAM;
-      if (qv.answered) {
-        if (i == qv.correctSlot) { bg = Col::DARK_GREEN; bd = Col::GREEN; fg = Col::WHITE; }
-        else if (!qv.wasCorrect && !qv.wasDontKnow && i == qv.chosenSlot) { bg = Col::DARK_RED; bd = Col::RED; fg = Col::WHITE; }
-      } else if (i == qv.listCursor) {
-        bg = Col::PANEL_SEL; bd = Col::YELLOW; fg = Col::YELLOW;
-      }
-      disp.fillRoundRect(4, ry, 152, 15, bg);
-      disp.roundRect(4, ry, 152, 15, bd);
-      const char* txt = qv.optText[qv.slotToOpt[i]];
-      disp.drawText(10, ry + 2, txt, fg);
-    }
-  }
-
-  // 4. Bottom Bar 15px (y=113..127) with mini kitty catching fish + Fever bar
+  drawCrossAnswerCards(now);
   juice.drawQuizBottomBar(disp, engine.pet.stage, now, feverActive, feverPct, qv.statusMsg, qv.statusCol);
-
-  // 5. Flying fish & floating +N FX on top
   juice.drawQuizFx(disp, now);
+}
+
+void renderRescue(uint32_t now) {
+  disp.clear(Col::PANEL_BG);
+  disp.fillRect(0, 0, SCREEN_W, 11, Col::PANEL_CARD);
+  char hdr[24];
+  snprintf(hdr, sizeof(hdr), "寻宠救援 %u/%u", rescue.step + 1, max<uint8_t>(1, rescue.count));
+  disp.drawText(3, 0, hdr, Col::YELLOW);
+
+  disp.fillRect(0, 11, SCREEN_W, 29, Col::PANEL_BG);
+  disp.hline(0, 40, SCREEN_W, Col::BORDER);
+  disp.drawAsciiFitCentered(2, 13, 118, 25, qv.promptText, Col::WHITE, 2);
+  drawCardboardBoxPet(disp, 138, 39, now);
+
+  drawCrossAnswerCards(now);
+  const char* tip = rescue.showHint ? "选绿框词带它回家!" : "答对3词小喵出箱!";
+  juice.drawQuizBottomBar(disp, engine.pet.stage, now, false, (rescue.step * 100) / max<uint8_t>(1, rescue.count),
+                          tip, rescue.showHint ? Col::GREEN : Col::CYAN);
+}
+
+void renderBoss(uint32_t now) {
+  disp.clear(Col::PANEL_BG);
+  bool charging = (boss.phase == BossPhase::BOSS_CHARGING);
+  int chargePct = static_cast<int>((boss.chargeElapsedMs(now) * 100) / BossBattle::CHARGE_MS);
+  bool dodged = (now < bossDodgeFxUntil);
+
+  disp.fillRect(0, 0, SCREEN_W, 11, charging ? Col::DARK_RED : Col::PANEL_CARD);
+  char hdr[28];
+  snprintf(hdr, sizeof(hdr), "魔王HP:%u 盾:%u", boss.bossHp, boss.playerShield);
+  disp.drawText(3, 0, hdr, charging ? Col::YELLOW : Col::RED);
+
+  disp.fillRect(0, 11, SCREEN_W, 29, charging ? rgb565(56, 18, 28) : Col::PANEL_BG);
+  disp.hline(0, 40, SCREEN_W, charging ? Col::RED : Col::BORDER);
+  disp.drawAsciiFitCentered(2, 13, 114, 24, qv.promptText, Col::WHITE, 2);
+  drawBossMonster(disp, 136, 25, boss.bossHp, BossBattle::MAX_HP, charging, chargePct, qv.monsterHurt, dodged, now);
+
+  drawCrossAnswerCards(now);
+  const char* msg = charging ? "捂住光感躲攻击!" : (dodged ? "完美躲避! +1鱼" : bossToast);
+  juice.drawQuizBottomBar(disp, engine.pet.stage, now, charging, charging ? chargePct : (boss.bossHp * 20),
+                          msg, charging ? Col::YELLOW : (dodged ? Col::CYAN : Col::CREAM));
+  juice.drawQuizFx(disp, now);
+}
+
+void renderTrueFalse(uint32_t now) {
+  disp.clear(Col::PANEL_BG);
+  if (sprint.finished) {
+    disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
+    disp.drawTextCentered(2, "快判冲刺结算!", Col::YELLOW);
+    drawPetWithBranch(disp, 34, 68, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2);
+    char l1[28], l2[28];
+    snprintf(l1, sizeof(l1), "答对: %u/%u", sprint.score, sprint.total);
+    snprintf(l2, sizeof(l2), "奖励鱼干: +%u", sprint.score / 3);
+    disp.drawText(68, 30, l1, Col::GREEN);
+    disp.drawText(68, 50, l2, Col::CYAN);
+    disp.drawTextCentered(108, "按A返回主页", Col::YELLOW);
+    return;
+  }
+
+  int remSec = (sprint.endAtMs > now) ? static_cast<int>((sprint.endAtMs - now) / 1000) : 0;
+  disp.fillRect(0, 0, SCREEN_W, 14, Col::PANEL_CARD);
+  char top[28];
+  snprintf(top, sizeof(top), "快判 %ds 分:%u", remSec, sprint.score);
+  disp.drawText(4, 1, top, remSec <= 10 ? Col::RED : Col::CYAN);
+
+  disp.fillRoundRect(6, 18, 148, 44, Col::PANEL_CARD);
+  disp.roundRect(6, 18, 148, 44, Col::BORDER);
+  disp.drawAsciiFitCentered(10, 21, 140, 18, sprint.word.en, Col::WHITE, 2);
+  disp.drawTextCentered(44, sprint.meaningWord.cnShort, Col::YELLOW);
+
+  uint16_t lBg = Col::PANEL_CARD, rBg = Col::PANEL_CARD;
+  if (sprint.answered) {
+    if (sprint.puzzle.isTrue) rBg = Col::DARK_GREEN; else lBg = Col::DARK_GREEN;
+    if (!sprint.wasCorrect) { if (sprint.puzzle.isTrue) lBg = Col::DARK_RED; else rBg = Col::DARK_RED; }
+  }
+  juice.drawCrossCard(disp, SLOT_LEFT,  4,  68, 74, 38, lBg, Col::RED,   false);
+  juice.drawCrossCard(disp, SLOT_RIGHT, 82, 68, 74, 38, rBg, Col::GREEN, false);
+  disp.drawTextCentered(112, "左:不对  右:对  B退", Col::WARM_GRAY);
+  disp.drawText(22, 81, "不对 X", Col::RED);
+  disp.drawText(104, 81, "正确 O", Col::GREEN);
+}
+
+void renderSyllable(uint32_t now) {
+  disp.clear(Col::PANEL_BG);
+  disp.fillRect(0, 0, SCREEN_W, 14, Col::PANEL_CARD);
+  char top[28];
+  snprintf(top, sizeof(top), "音节拼词 已拼:%u", syl.cleared);
+  disp.drawText(4, 1, top, Col::PURPLE);
+
+  disp.fillRoundRect(4, 17, 152, 34, Col::PANEL_CARD);
+  disp.roundRect(4, 17, 152, 34, syl.solved ? Col::GREEN : (syl.wrongFlash ? Col::RED : Col::BORDER));
+  disp.drawTextCentered(20, syl.word.cnFull, Col::YELLOW);
+
+  // Assembled chunks progress
+  char built[28] = "";
+  for (uint8_t i = 0; i < syl.puzzle.step; ++i) {
+    size_t curLen = strlen(built);
+    size_t cLen = syl.puzzle.chunks[i].size();
+    if (curLen + cLen < sizeof(built) - 1) {
+      memcpy(built + curLen, syl.puzzle.chunks[i].data(), cLen);
+      built[curLen + cLen] = '\0';
+    }
+  }
+  if (syl.puzzle.step < 3) strncat(built, "...", sizeof(built) - strlen(built) - 1);
+  disp.drawAsciiFitCentered(8, 35, 144, 14, built, syl.solved ? Col::GREEN : Col::CYAN, 2);
+
+  // 3 chunk cards: UP, LEFT, RIGHT
+  static constexpr uint8_t SLOTS[3] = {SLOT_UP, SLOT_LEFT, SLOT_RIGHT};
+  static constexpr int SX[3] = {36, 4, 82};
+  static constexpr int SY[3] = {55, 79, 79};
+  static constexpr int SW[3] = {88, 74, 74};
+  static constexpr int SH[3] = {20, 26, 26};
+  for (int i = 0; i < 3; ++i) {
+    uint8_t slot = SLOTS[i];
+    uint8_t chunkIdx = syl.puzzle.slotToChunk[slot];
+    bool used = false;
+    for (uint8_t t = 0; t < syl.puzzle.step; ++t) if (syl.puzzle.taps[t] == slot) used = true;
+    uint16_t bg = used ? Col::DARK_GREEN : Col::PANEL_CARD;
+    uint16_t bd = used ? Col::GREEN : Col::YELLOW;
+    juice.drawCrossCard(disp, slot, SX[i], SY[i], SW[i], SH[i], bg, bd, false);
+    if (chunkIdx < 3) {
+      char cbuf[12]{};
+      size_t n = min<size_t>(sizeof(cbuf) - 1, syl.puzzle.chunks[chunkIdx].size());
+      memcpy(cbuf, syl.puzzle.chunks[chunkIdx].data(), n);
+      disp.drawAsciiFitCentered(SX[i] + 3, SY[i] + 2, SW[i] - 6, SH[i] - 4, cbuf, used ? Col::GREEN : Col::WHITE, 2);
+    }
+  }
+  disp.drawTextCentered(112, "左上右拼词 A撤 B退", Col::WARM_GRAY);
 }
 
 void renderSummary(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   const ExpeditionSummary& s = engine.summary;
-
   disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
   disp.drawTextCentered(2, s.wasGolden ? "黄金远征胜利!" : "远征胜利!", Col::YELLOW);
-
-  drawPet(disp, 32, 64, engine.pet.stage, ANIM_HAPPY, now, 2);
+  drawPetWithBranch(disp, 32, 64, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2);
 
   char l1[32], l2[32], l3[32], l4[32];
   snprintf(l1, sizeof(l1), "答对: %u/%u", s.correct, s.answered);
   snprintf(l2, sizeof(l2), "升级词: +%u", s.promoted);
   snprintf(l3, sizeof(l3), "新学词: +%u", s.newLearned);
   snprintf(l4, sizeof(l4), "鱼干+%u 怪:%u", s.fishEarned, s.monstersDefeated);
-
   disp.drawText(64, 22, l1, Col::GREEN);
   disp.drawText(64, 37, l2, Col::CYAN);
   disp.drawText(64, 52, l3, Col::YELLOW);
@@ -618,9 +1068,8 @@ void renderSummary(uint32_t now) {
   disp.fillRoundRect(6, 86, 148, 22, Col::PANEL_CARD);
   disp.roundRect(6, 86, 148, 22, Col::BORDER);
   char nextMsg[40];
-  snprintf(nextMsg, sizeof(nextMsg), "明日待复习: %u词", engine.countDueWords());
+  snprintf(nextMsg, sizeof(nextMsg), "待复习:%u  已驯怪:%u", engine.countDueWords(), gp3.countTamedMonsters(vocab.wordCount));
   disp.drawTextCentered(91, nextMsg, Col::CREAM);
-
   disp.drawTextCentered(113, "按A返回主页", Col::YELLOW);
 }
 
@@ -628,7 +1077,8 @@ void renderCard(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   const ExpeditionItem* item = engine.currentItem();
   if (!item) return;
-  const VocabWord& w = VOCAB_LIST[item->wordIdx];
+  VocabView w{};
+  vocab.getWord(item->wordIdx, w);
   const WordState& ws = engine.words[item->wordIdx];
 
   disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
@@ -639,7 +1089,6 @@ void renderCard(uint32_t now) {
 
   disp.fillRoundRect(8, 19, 144, 86, Col::PANEL_CARD);
   disp.roundRect(8, 19, 144, 86, cardFlipped ? Col::YELLOW : Col::PURPLE);
-
   disp.drawAsciiStr(14, 24, w.pos, Col::CYAN, 1);
   disp.drawAsciiFitCentered(12, 34, 136, 22, w.en, Col::WHITE, 2);
   disp.hline(18, 60, 124, Col::BORDER);
@@ -649,19 +1098,13 @@ void renderCard(uint32_t now) {
     disp.drawTextCentered(74, "按A翻开释义", pulse ? Col::YELLOW : Col::WARM_GRAY);
   } else {
     disp.drawTextCentered(68, w.cnFull, Col::YELLOW);
-    if (now < cardFeedbackUntil && cardFeedback[0]) {
-      disp.drawTextCentered(86, cardFeedback, Col::GREEN);
-    } else {
-      disp.drawTextCentered(86, "A排入待考  右下一词", Col::CYAN);
-    }
+    disp.drawTextCentered(86, "A排入待考  右下一词", Col::CYAN);
   }
-
   disp.drawTextCentered(112, cardFlipped ? "A待考 右跳过 B返" : "A翻卡 上下换词 B返", Col::WARM_GRAY);
 }
 
 void renderShop(uint32_t now) {
-  drawPetRoom(0, 63, now);
-
+  drawPetRoom(0, 62, now);
   disp.fillRoundRect(4, 4, 54, 13, Col::PANEL_BG);
   drawPixelArt(disp, 8, 7, ICON_FISH, 10, 7, 1, 1);
   char cBuf[12];
@@ -676,90 +1119,193 @@ void renderShop(uint32_t now) {
   }
 
   PetMoodAnim anim = (now < petAnimUntil) ? petAnim : (isNightMode ? ANIM_SLEEP : ANIM_IDLE);
-  drawPet(disp, 80, 60, engine.pet.stage, anim, now, 2);
+  drawPetWithBranch(disp, 80, 59, engine.pet.stage, engine.pet.branch, anim, now, 2);
   drawParticles();
 
-  disp.fillRect(0, 63, SCREEN_W, 65, Col::PANEL_BG);
-  disp.hline(0, 63, SCREEN_W, Col::BORDER);
+  disp.fillRect(0, 62, SCREEN_W, 66, Col::PANEL_BG);
+  disp.hline(0, 62, SCREEN_W, Col::BORDER);
 
-  static const char* const NAMES[4] = {"摸摸头", "小鱼干", "热牛奶", "豪华蛋糕"};
-  static const char* const DESCS[4] = {"免费 +心情", "2鱼 +25饱食", "5鱼 +45饱+15心", "10鱼 全满+25经验"};
+  // Shop tab header: 零食 / 装扮
+  disp.drawText(6, 64, shopTab == 0 ? "[零食]" : " 零食 ", shopTab == 0 ? Col::YELLOW : Col::WARM_GRAY);
+  disp.drawText(54, 64, shopTab == 1 ? "[装扮]" : " 装扮 ", shopTab == 1 ? Col::YELLOW : Col::WARM_GRAY);
+  disp.drawAsciiStr(110, 67, "L/R Tab", Col::CYAN, 1);
 
-  // Show 3 visible items sliding window
   int startIdx = (shopIdx >= 3) ? 1 : 0;
   for (int row = 0; row < 3; ++row) {
     int i = startIdx + row;
-    int ry = 67 + row * 18;
+    int ry = 78 + row * 16;
     bool sel = (i == shopIdx);
-    disp.fillRoundRect(4, ry, 152, 16, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
-    disp.roundRect(4, ry, 152, 16, sel ? Col::YELLOW : Col::BORDER);
-    disp.drawText(8, ry + 2, NAMES[i], sel ? Col::YELLOW : Col::WHITE);
-    int dw = disp.measureUtf8(DESCS[i]);
-    disp.drawText(152 - dw, ry + 2, DESCS[i], sel ? Col::CYAN : Col::WARM_GRAY);
+    disp.fillRoundRect(4, ry, 152, 15, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
+    disp.roundRect(4, ry, 152, 15, sel ? Col::YELLOW : Col::BORDER);
+
+    if (shopTab == 0) {
+      static const char* const NAMES[4] = {"摸摸头", "小鱼干", "热牛奶", "豪华蛋糕"};
+      static const char* const DESCS[4] = {"免费+心情", "2鱼+25饱", "5鱼+45饱", "10鱼全满"};
+      disp.drawText(8, ry + 1, NAMES[i], sel ? Col::YELLOW : Col::WHITE);
+      int dw = disp.measureUtf8(DESCS[i]);
+      disp.drawText(152 - dw, ry + 1, DESCS[i], sel ? Col::CYAN : Col::WARM_GRAY);
+    } else {
+      static const char* const DNAMES[4] = {"木书架", "猫爬架", "暖台灯", "小鱼缸"};
+      uint8_t bit = 1u << i;
+      bool owned = (gp3.save.decoOwned & bit) != 0;
+      bool eq = (gp3.save.decoEquipped & bit) != 0;
+      char desc[20];
+      if (owned) snprintf(desc, sizeof(desc), eq ? "已摆放" : "已拥有");
+      else snprintf(desc, sizeof(desc), "%u鱼购买", GameplayV3::DECO_PRICES[i]);
+      disp.drawText(8, ry + 1, DNAMES[i], sel ? Col::YELLOW : Col::WHITE);
+      int dw = disp.measureUtf8(desc);
+      disp.drawText(152 - dw, ry + 1, desc, eq ? Col::GREEN : (sel ? Col::CYAN : Col::WARM_GRAY));
+    }
   }
-  disp.drawAsciiStr(124, 121, "B:Back", Col::WARM_GRAY, 1);
 }
 
 void renderStats(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
-  disp.drawText(4, 2, statsPage == 0 ? "成长与词盒" : "设置与练习", Col::YELLOW);
-  disp.drawAsciiStr(114, 4, statsPage == 0 ? "1/2 >" : "< 2/2", Col::CYAN, 1);
+  const char* titles[3] = {"成长与词盒", "词怪图鉴", "玩法与联机"};
+  disp.drawText(4, 2, titles[statsPage], Col::YELLOW);
+  char pg[10];
+  snprintf(pg, sizeof(pg), "<%d/3>", statsPage + 1);
+  disp.drawAsciiStr(122, 4, pg, Col::CYAN, 1);
 
   if (statsPage == 0) {
     disp.fillRoundRect(4, 18, 152, 52, Col::PANEL_CARD);
     disp.roundRect(4, 18, 152, 52, Col::BORDER);
-
     char l1[40], l2[40], l3[40];
-    snprintf(l1, sizeof(l1), "学习日:%u 待复习:%u", engine.day.totalDays, engine.countDueWords());
-    snprintf(l2, sizeof(l2), "答对:%lu 最高连击:%u", (unsigned long)engine.stat.correct, engine.stat.bestCombo);
-    snprintf(l3, sizeof(l3), "词怪:%u 室温:%.0fC", engine.stat.monstersDefeated, sensorTempC);
+    snprintf(l1, sizeof(l1), "第%u天 词书:%s", engine.day.totalDays, vocab.activeCustom ? "自定义" : "内置");
+    snprintf(l2, sizeof(l2), "答对:%lu 连击:%u 魔王:%u", (unsigned long)engine.stat.correct, engine.stat.bestCombo, gp3.save.bossWins);
+    snprintf(l3, sizeof(l3), "词怪:%u/%u %.0fC", gp3.countTamedMonsters(vocab.wordCount), vocab.wordCount, sensorTempC);
     disp.drawText(8, 21, l1, Col::GREEN);
     disp.drawText(8, 36, l2, Col::CYAN);
     disp.drawText(8, 51, l3, Col::CREAM);
 
-    // 8-box mini distribution chart (Box 0..7)
     disp.fillRoundRect(4, 73, 152, 41, Col::PANEL_CARD);
     disp.roundRect(4, 73, 152, 41, Col::BORDER);
     uint16_t bCnt[8]{};
-    for (uint16_t i = 0; i < VOCAB_COUNT; ++i) bCnt[engine.words[i].box & 7]++;
+    for (uint16_t i = 0; i < vocab.wordCount; ++i) bCnt[engine.words[i].box & 7]++;
     for (int b = 0; b < 8; ++b) {
       int bx = 11 + b * 18;
       int barH = min<int>(22, (bCnt[b] * 22 + 29) / max<int>(1, (b == 0 ? 300 : 80)));
       if (bCnt[b] > 0 && barH < 2) barH = 2;
       uint16_t col = (b == 0) ? Col::WARM_GRAY : (b <= 2 ? Col::ORANGE : (b <= 4 ? Col::CYAN : Col::GREEN));
       disp.fillRect(bx, 101 - barH, 10, barH, col);
-      char num[4];
-      snprintf(num, sizeof(num), "%d", b);
+      char num[4]; snprintf(num, sizeof(num), "%d", b);
       disp.drawAsciiStr(bx + 2, 104, num, Col::CREAM, 1);
     }
     disp.drawTextCentered(115, "左右翻页  B返回", Col::WARM_GRAY);
+  } else if (statsPage == 1) {
+    uint16_t totalTamed = gp3.countTamedMonsters(vocab.wordCount);
+    if (totalTamed == 0) {
+      disp.drawTextCentered(52, "还没驯服词怪哦!", Col::WARM_GRAY);
+      disp.drawTextCentered(72, "去远征击败新词怪吧", Col::CYAN);
+    } else {
+      // Find codexCursor-th tamed monster
+      int targetIdx = codexCursor % totalTamed;
+      uint16_t foundWord = 0;
+      for (uint16_t i = 0, seen = 0; i < vocab.wordCount; ++i) {
+        if (gp3.isMonsterTamed(i)) {
+          if (seen == targetIdx) { foundWord = i; break; }
+          seen++;
+        }
+      }
+      VocabView w{};
+      vocab.getWord(foundWord, w);
+      disp.fillRoundRect(6, 20, 148, 88, Col::PANEL_CARD);
+      disp.roundRect(6, 20, 148, 88, Col::CYAN);
+      drawWordMonster(disp, 18, 32, w.en, w.posId, 1, 1, false, true, now, 2);
+      disp.drawAsciiFitCentered(54, 28, 94, 18, w.en, Col::WHITE, 2);
+      disp.drawText(56, 52, w.cnFull, Col::YELLOW);
+      char meta[32];
+      snprintf(meta, sizeof(meta), "Box:%u 序号:%d/%u", engine.words[foundWord].box, targetIdx + 1, totalTamed);
+      disp.drawText(14, 86, meta, Col::GREEN);
+    }
+    disp.drawTextCentered(113, "上下浏览  左右翻页", Col::WARM_GRAY);
   } else {
-    const char* items[6] = {
+    static constexpr int MENU_CNT = 10;
+    const char* items[MENU_CNT] = {
+      engine.cfg.sound ? "游戏音效: 开" : "游戏音效: 关",
+      gp3.isBossReady(engine) ? "挑战7日魔王[周奖]" : "挑战魔王(练手)",
+      "60秒快判冲刺",
+      "音节拼词练习",
+      "Wi-Fi家长模式",
+      "双机联机(ESP-NOW)",
       "自由练习(全词库)",
       "薄弱词强化练习",
-      engine.cfg.sound ? "游戏音效: 开" : "游戏音效: 关",
       "进入星空屏保",
-      "进化演示预览",
       "长按A清空存档"
     };
-    int startIdx = max(0, min(settingsIdx - 1, 2));
+    int startIdx = max(0, min(menuIdx - 1, MENU_CNT - 4));
     for (int r = 0; r < 4; ++r) {
       int i = startIdx + r;
       int ry = 20 + r * 22;
-      bool sel = (i == settingsIdx);
+      bool sel = (i == menuIdx);
       disp.fillRoundRect(4, ry, 152, 18, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
       disp.roundRect(4, ry, 152, 18, sel ? Col::YELLOW : Col::BORDER);
-      uint16_t fg = (i == 5 && sel) ? Col::RED : (sel ? Col::YELLOW : Col::CREAM);
+      uint16_t fg = (i == MENU_CNT - 1 && sel) ? Col::RED : (sel ? Col::YELLOW : Col::CREAM);
       disp.drawText(10, ry + 3, items[i], fg);
-
-      if (i == 5 && sel && input.isDown(BTN_A)) {
-        uint32_t held = input.heldMs(BTN_A, now);
-        int pct = min<int>(100, static_cast<int>((held * 100) / 1500));
+      if (i == MENU_CNT - 1 && sel && input.isDown(BTN_A)) {
+        int pct = min<int>(100, static_cast<int>((input.heldMs(BTN_A, now) * 100) / 1500));
         drawProgressBar(98, ry + 5, 52, 8, pct, Col::RED, Col::PANEL_BG);
       }
     }
-    disp.drawTextCentered(113, "上下选 A执行 左右翻", Col::WARM_GRAY);
+    disp.drawTextCentered(113, "上下选 A进 左右翻", Col::WARM_GRAY);
+  }
+}
+
+void renderWifi(uint32_t now) {
+  disp.clear(Col::PANEL_BG);
+  disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
+  disp.drawTextCentered(2, "Wi-Fi 家长模式", Col::CYAN);
+
+  disp.fillRoundRect(6, 20, 148, 86, Col::PANEL_CARD);
+  disp.roundRect(6, 20, 148, 86, Col::CYAN);
+  disp.drawText(12, 24, "手机连热点:", Col::WARM_GRAY);
+  disp.drawAsciiStr(12, 40, wifiPortal.ssid(), Col::YELLOW, 1);
+  disp.drawText(12, 54, "浏览器打开:", Col::WARM_GRAY);
+  disp.drawAsciiStr(12, 70, "http://192.168.4.1", Col::GREEN, 1);
+
+  char cli[28];
+  snprintf(cli, sizeof(cli), "已连接设备: %d", wifiPortal.clientCount());
+  disp.drawText(12, 86, cli, Col::CREAM);
+
+  disp.drawTextCentered(112, "按B关闭热点返回", Col::ORANGE);
+}
+
+void renderMulti(uint32_t now) {
+  disp.clear(Col::PANEL_BG);
+  if (ms.mode == MULTI_LOBBY) {
+    disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
+    disp.drawTextCentered(2, "ESP-NOW 双机联机", Col::CYAN);
+
+    if (multi.peerFound()) {
+      drawPetWithBranch(disp, 48, 66, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2);
+      drawFriendKitty(disp, 96, 62, multi.peerStage(), multi.peerBranch(), now);
+      char pbuf[24];
+      snprintf(pbuf, sizeof(pbuf), "已发现掌机 #%04X", multi.peerTag());
+      disp.drawTextCentered(72, pbuf, Col::GREEN);
+      disp.drawTextCentered(88, "A:5题抢答  右:串门赠礼", Col::YELLOW);
+    } else {
+      drawPetWithBranch(disp, 80, 66, engine.pet.stage, engine.pet.branch, ANIM_IDLE, now, 2);
+      disp.drawTextCentered(78, ms.notice, Col::CYAN);
+    }
+    disp.drawTextCentered(112, "按B断开联机返回", Col::WARM_GRAY);
+  } else if (ms.mode == MULTI_DUEL) {
+    disp.fillRect(0, 0, SCREEN_W, 11, Col::PANEL_CARD);
+    char hdr[32];
+    snprintf(hdr, sizeof(hdr), "抢答 %u/5 我:%u 友:%u", ms.round + 1, ms.myScore, ms.peerScore);
+    disp.drawText(3, 0, hdr, Col::YELLOW);
+    disp.fillRect(0, 11, SCREEN_W, 29, Col::PANEL_BG);
+    disp.hline(0, 40, SCREEN_W, Col::BORDER);
+    disp.drawAsciiFitCentered(4, 13, 152, 25, qv.promptText, Col::WHITE, 2);
+    drawCrossAnswerCards(now);
+    juice.drawQuizBottomBar(disp, engine.pet.stage, now, false, (ms.round + 1) * 20, qv.statusMsg, qv.statusCol);
+  } else {
+    disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
+    disp.drawTextCentered(2, ms.myScore >= ms.peerScore ? "抢答胜利! +3鱼" : "再接再厉!", Col::YELLOW);
+    char sc[28];
+    snprintf(sc, sizeof(sc), "最终比分  %u : %u", ms.myScore, ms.peerScore);
+    disp.drawTextCentered(54, sc, Col::CYAN);
+    disp.drawTextCentered(104, "按A回大厅  B退出", Col::CREAM);
   }
 }
 
@@ -768,39 +1314,28 @@ void renderEvolve(uint32_t now) {
   for (int i = 0; i < 12; ++i) {
     int sx = (i * 37 + (now / 40)) % (SCREEN_W - 8);
     int sy = (i * 23 + (i % 3) * 15) % (SCREEN_H - 20);
-    if (((now / 150) + i) % 2 == 0) {
-      drawPixelArt(disp, sx, sy, ICON_STAR, 7, 7, 1, 3);
-    }
+    if (((now / 150) + i) % 2 == 0) drawPixelArt(disp, sx, sy, ICON_STAR, 7, 7, 1, 3);
   }
-
   disp.drawTextCentered(8, "恭喜!宠物进化啦!", Col::YELLOW);
   bool flashOld = ((now - evolveStartMs) < 1200) && (((now / 120) % 2) == 0);
-  drawPet(disp, 80, 82, flashOld ? evolveFromStage : evolveToStage, ANIM_HAPPY, now, 2);
+  drawPetWithBranch(disp, 80, 82, flashOld ? evolveFromStage : evolveToStage, engine.pet.branch, ANIM_HAPPY, now, 2);
 
   char msg[36];
-  snprintf(msg, sizeof(msg), "新形态: %s", getStageName(evolveToStage));
+  snprintf(msg, sizeof(msg), "新形态: %s", getBranchName(engine.pet.branch, evolveToStage));
   disp.drawTextCentered(90, msg, Col::CYAN);
-  if (now - evolveStartMs > 1200) {
-    disp.drawTextCentered(110, "按A继续冒险", Col::CREAM);
-  }
+  if (now - evolveStartMs > 1200) disp.drawTextCentered(110, "按A继续冒险", Col::CREAM);
 }
 
 // ---------------- Logic Handlers ----------------
 void enterScreensaver(uint32_t now) {
   curScreen = SCR_SCREENSAVER;
-  if (!screensaverLowFreq) {
-    setCpuFrequencyMhz(80);
-    screensaverLowFreq = true;
-  }
+  if (!screensaverLowFreq) { setCpuFrequencyMhz(80); screensaverLowFreq = true; }
   juice.drawScreensaver(disp, engine.pet.stage, now);
   disp.show();
 }
 
 void exitScreensaver() {
-  if (screensaverLowFreq) {
-    setCpuFrequencyMhz(240);
-    screensaverLowFreq = false;
-  }
+  if (screensaverLowFreq) { setCpuFrequencyMhz(240); screensaverLowFreq = false; }
   curScreen = SCR_HOME;
   sfx.playMove();
 }
@@ -809,23 +1344,19 @@ void handleHome(uint32_t now) {
   if (input.justPressed(BTN_LEFT))  { homeTab = (homeTab + 3) % 4; sfx.playMove(); }
   if (input.justPressed(BTN_RIGHT)) { homeTab = (homeTab + 1) % 4; sfx.playMove(); }
   if (input.justPressed(BTN_B)) {
-    // B on Home opens Settings directly (no accidental mute!)
     sfx.playSelect();
-    statsPage = 1;
-    settingsIdx = 0;
-    curScreen = SCR_STATS;
+    statsPage = 2; menuIdx = 0; curScreen = SCR_STATS;
     return;
   }
   if (input.justPressed(BTN_A)) {
     sfx.playSelect();
     if (homeTab == 0) beginDailyExpedition(now);
-    else if (homeTab == 1) beginFlashcards();
+    else if (homeTab == 1) { engine.startFlashcardDeck(vocab.wordCount, wpRng); cardFlipped = false; curScreen = SCR_CARD; }
     else if (homeTab == 2) { curScreen = SCR_SHOP; shopIdx = 0; }
-    else { curScreen = SCR_STATS; statsPage = 0; settingsIdx = 0; }
+    else { curScreen = SCR_STATS; statsPage = 0; menuIdx = 0; }
     return;
   }
 
-  // Auto enter near-black starry screensaver after idle timeout (no SLPIN!)
   if (now - input.lastAnyInputMs >= SCREENSAVER_IDLE_MS) {
     enterScreensaver(now);
     return;
@@ -834,41 +1365,25 @@ void handleHome(uint32_t now) {
   if (now > speechUntil && now - lastBubbleMs > 5000) {
     lastBubbleMs = now;
     uint16_t due = engine.countDueWords();
-    if (engine.pet.hunger < 30) {
-      setSpeech("肚子饿了,快去远征!", 4000);
-    } else if (isNightMode) {
-      setSpeech("天黑啦,晚安喵~", 4000);
-    } else if (due > 0) {
-      char buf[40];
-      snprintf(buf, sizeof(buf), "有%u个词待复习!", due);
-      setSpeech(buf, 4000);
-    } else if (engine.day.goldenLeft > 0) {
-      setSpeech("黄金远征双倍鱼干!", 4000);
-    } else if (sensorTempC > 29.0f) {
-      setSpeech("好暖和喵~", 3500);
-    } else if (sensorTempC < 16.0f) {
-      setSpeech("有点凉喵~", 3500);
-    } else {
-      static const char* const QUOTES[] = {
-        "一起远征背词吧!", "今天也要加油喵!", "想吃小鱼干~", "元气满满喵!"
-      };
-      setSpeech(QUOTES[esp_random() % 4], 3500);
+    if (engine.pet.flags & PET_FLAG_IN_BOX) setSpeech("去找遗忘的单词了...", 4000);
+    else if (gp3.isBossReady(engine)) setSpeech("7日魔王来啦!快去打!", 4000);
+    else if (engine.pet.hunger < 30) setSpeech("肚子饿了,快去远征!", 4000);
+    else if (isNightMode) setSpeech("天黑啦,晚安喵~", 4000);
+    else if (due > 0) { char b[40]; snprintf(b, sizeof(b), "有%u个词待复习!", due); setSpeech(b, 4000); }
+    else if (engine.day.goldenLeft > 0) setSpeech("黄金远征双倍鱼干!", 4000);
+    else {
+      static const char* const Q[] = {"一起远征背词吧!", "今天也要加油喵!", "想吃小鱼干~", "元气满满喵!"};
+      setSpeech(Q[esp_random() % 4], 3500);
     }
   }
 }
 
 void handleNewIntro(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack();
-    engine.cancelExpedition();
-    storage.flush(engine, vocabPackCrc, now, true);
-    curScreen = SCR_HOME;
-    return;
+    sfx.playBack(); engine.cancelExpedition(); flushAllSaves(now, true); curScreen = SCR_HOME; return;
   }
   if (input.justPressed(BTN_A)) {
-    sfx.playSelect();
-    engine.markIntroSeen();
-    prepareCurrentQuestion(now);
+    sfx.playSelect(); engine.markIntroSeen(); prepareCurrentQuestion(now);
   }
 }
 
@@ -878,14 +1393,18 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
   qv.chosenSlot = slot;
   qv.answeredAt = now;
 
+  if (!isDontKnow && now > qv.questionShownAt) {
+    gp3.recordAnswerTime(min<uint32_t>(15000, now - qv.questionShownAt));
+  }
+
   bool correct = (!isDontKnow) && (slot == qv.correctSlot);
   AnswerOutcome out = engine.submitAnswer(correct, isDontKnow);
   qv.wasCorrect = out.correct;
   qv.shownCombo = out.combo;
 
-  if (out.feverTriggered) {
-    qv.feverUntil = now + 10000;
-  }
+  BranchPerks perks = getBranchPerks(engine.pet.branch);
+  if (out.feverTriggered) qv.feverUntil = now + perks.feverDurationMs;
+  if (out.promoted && perks.promotionBonusExp > 0) engine.pet.exp += perks.promotionBonusExp;
 
   static constexpr int SLOT_CX[4] = {80, 119, 80, 40};
   static constexpr int SLOT_CY[4] = {50, 76, 102, 76};
@@ -894,8 +1413,8 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     qv.monsterHurt = true;
     if (qv.shownHp > 0) qv.shownHp--;
     qv.monsterTamed = out.monsterDefeated;
+    if (out.monsterDefeated) gp3.markMonsterTamed(qv.wordIdx);
 
-    // Answering words feeds and cheers up the pet!
     engine.pet.hunger = min<int>(100, engine.pet.hunger + (out.monsterDefeated ? 8 : 3));
     engine.pet.mood   = min<int>(100, engine.pet.mood + 4);
 
@@ -914,6 +1433,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     qv.statusCol = Col::GREEN;
 
     if (out.evolved) {
+      gp3.evaluateBranch(engine);
       evolveFromStage = out.prevStage;
       evolveToStage = out.newStage;
       evolveReturnScreen = engine.expeditionFinished ? SCR_SUMMARY : SCR_QUIZ;
@@ -929,251 +1449,423 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
       qv.statusCol = Col::CYAN;
     } else {
       juice.triggerMiss(now);
-      if (out.comboBroken) sfx.playComboBreak();
-      else sfx.playWrong();
+      if (out.comboBroken) sfx.playComboBreak(); else sfx.playWrong();
       snprintf(qv.statusMsg, sizeof(qv.statusMsg), "答错了 再记一遍");
       qv.statusCol = Col::RED;
     }
   }
 
   storage.markDirty();
-  storage.flush(engine, vocabPackCrc, now, engine.expeditionFinished);
+  if (engine.expeditionFinished) {
+    DayLogEntry logE{
+      engine.day.studyDay, currentEpoch(now),
+      static_cast<uint8_t>(min<uint16_t>(255, engine.summary.answered)),
+      static_cast<uint8_t>(min<uint16_t>(255, engine.summary.correct)),
+      static_cast<uint8_t>(min<uint16_t>(255, engine.summary.newLearned)),
+      static_cast<uint8_t>(min<uint16_t>(255, engine.summary.promoted))
+    };
+    dayLog.appendToFile(logE);
+  }
+  flushAllSaves(now, engine.expeditionFinished);
 }
 
 void handleQuiz(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack();
-    engine.cancelExpedition();
-    storage.flush(engine, vocabPackCrc, now, true);
-    curScreen = SCR_HOME;
-    return;
+    sfx.playBack(); engine.cancelExpedition(); flushAllSaves(now, true); curScreen = SCR_HOME; return;
   }
-
   if (qv.answered) {
     uint32_t waitMs = qv.wasCorrect ? 650 : 1250;
     if ((now - qv.answeredAt >= waitMs) || input.justPressed(BTN_A)) {
       if (engine.expeditionFinished) {
-        if (engine.mode == WordPetEngine::IDLE) {
-          sfx.playChest();
-          storage.flush(engine, vocabPackCrc, now, true);
-          curScreen = SCR_SUMMARY;
-        }
+        sfx.playChest();
+        flushAllSaves(now, true);
+        curScreen = SCR_SUMMARY;
       } else {
         prepareCurrentQuestion(now);
       }
     }
     return;
   }
-
   if (!qv.fallbackList) {
-    // A = "不会" (non-punishing reveal!)
-    if (input.justPressed(BTN_A)) {
-      applyQuizChoice(qv.correctSlot, true, now);
-      return;
-    }
+    if (input.justPressed(BTN_A)) { applyQuizChoice(qv.correctSlot, true, now); return; }
     bool wobble = false;
     int8_t dirSlot = input.pollCrossSubmit(now, wobble);
-    if (wobble) {
-      juice.triggerWobble(now);
-      sfx.playWobble();
-      strncpy(qv.statusMsg, "单按一个方向哦", sizeof(qv.statusMsg) - 1);
-      qv.statusCol = Col::ORANGE;
-    } else if (dirSlot >= 0 && dirSlot < 4) {
-      applyQuizChoice(static_cast<uint8_t>(dirSlot), false, now);
-    }
+    if (wobble) { juice.triggerWobble(now); sfx.playWobble(); }
+    else if (dirSlot >= 0 && dirSlot < 4) applyQuizChoice(static_cast<uint8_t>(dirSlot), false, now);
   } else {
     if (input.justPressed(BTN_UP))   { qv.listCursor = (qv.listCursor + 3) % 4; sfx.playMove(); }
     if (input.justPressed(BTN_DOWN)) { qv.listCursor = (qv.listCursor + 1) % 4; sfx.playMove(); }
-    if (input.justPressed(BTN_A))    { applyQuizChoice(static_cast<uint8_t>(qv.listCursor), false, now); }
+    if (input.justPressed(BTN_A))    applyQuizChoice(static_cast<uint8_t>(qv.listCursor), false, now);
   }
 }
 
-void handleSummary(uint32_t now) {
-  if (input.justPressed(BTN_A) || input.justPressed(BTN_B)) {
-    sfx.playSelect();
-    setPetAnim(ANIM_HAPPY, 2500);
-    setSpeech("远征辛苦啦喵!", 3000);
-    curScreen = SCR_HOME;
+void handleRescue(uint32_t now) {
+  if (input.justPressed(BTN_B)) { sfx.playBack(); curScreen = SCR_HOME; return; }
+  if (qv.answered) {
+    if ((now - qv.answeredAt >= 800) || input.justPressed(BTN_A)) {
+      if (!rescue.active) {
+        setPetAnim(ANIM_HAPPY, 3000);
+        setSpeech("小喵跳出纸箱啦!", 3500);
+        flushAllSaves(now, true);
+        curScreen = SCR_HOME;
+      } else {
+        buildCrossQuestionForWord(rescue.words[rescue.step], Q_EN_TO_CN, wpRng, now);
+      }
+    }
+    return;
+  }
+  bool wobble = false;
+  int8_t dir = input.pollCrossSubmit(now, wobble);
+  if (wobble) { juice.triggerWobble(now); sfx.playWobble(); return; }
+  if (dir >= 0 && dir < 4) {
+    qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
+    qv.wasCorrect = (dir == qv.correctSlot);
+    const char* doneMsg = rescue.submitAnswer(engine, qv.wasCorrect);
+    if (qv.wasCorrect) sfx.playCorrect(); else sfx.playDontKnow();
+    if (doneMsg) { sfx.playChest(); storage.markDirty(); }
   }
 }
 
-void handleCard(uint32_t now) {
+void handleBoss(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack();
-    engine.cancelExpedition();
-    storage.flush(engine, vocabPackCrc, now, true);
+    sfx.playBack(); gp3.exitBoss(engine, boss); flushAllSaves(now, true); curScreen = SCR_HOME; return;
+  }
+
+  // Live 50ms light-sensor dodge polling during Boss charge!
+  if (gp3.updateLightDodge(engine, boss, sensorLight, now)) {
+    bossDodgeFxUntil = now + 1100;
+    sfx.playSelect();
+    storage.markDirty();
+  }
+
+  if (boss.phase == BossPhase::BOSS_LOST) {
+    sfx.playWrong();
+    setSpeech("魔王太强了,再来!", 3000);
+    flushAllSaves(now, true);
     curScreen = SCR_HOME;
     return;
   }
 
-  const ExpeditionItem* item = engine.currentItem();
-  if (!item) { curScreen = SCR_HOME; return; }
-
-  if (!cardFlipped) {
-    if (input.justPressed(BTN_A)) {
-      cardFlipped = true;
-      sfx.playSelect();
-    } else if (input.justPressed(BTN_UP) || input.justPressed(BTN_DOWN) || input.justPressed(BTN_RIGHT)) {
-      sfx.playMove();
-      engine.advanceFlashcard();
-      if (!engine.currentItem()) engine.startFlashcardDeck(VOCAB_COUNT, wpRng);
-      cardFlipped = false;
+  if (qv.answered) {
+    if ((now - qv.answeredAt >= 750) || input.justPressed(BTN_A)) {
+      if (boss.phase == BossPhase::BOSS_WON) {
+        uint8_t drop = gp3.claimBossChest(engine, boss, wpRng);
+        if (drop & GameplayV3::CHEST_DECO_FLAG) setSpeech("击败魔王!得限定摆件!", 4000);
+        else if (drop > 0) { char b[36]; snprintf(b, sizeof(b), "击败魔王!宝箱+%u鱼!", drop); setSpeech(b, 4000); }
+        else setSpeech("魔王练手通关!", 3000);
+        sfx.playChest();
+        setPetAnim(ANIM_HAPPY, 3000);
+        flushAllSaves(now, true);
+        curScreen = SCR_HOME;
+      } else {
+        buildCrossQuestionForWord(boss.currentWord(), (boss.bossHp <= 2) ? Q_FILL_BLANK : Q_EN_TO_CN, wpRng, now);
+      }
     }
-  } else {
-    if (input.justPressed(BTN_A) || input.justPressed(BTN_LEFT)) {
-      // Queue for quiz ONLY — never inflates Box!
-      engine.markFlashcardKnown(item->wordIdx);
-      storage.markDirty();
-      sfx.playCorrect();
-      engine.advanceFlashcard();
-      if (!engine.currentItem()) engine.startFlashcardDeck(VOCAB_COUNT, wpRng);
-      cardFlipped = false;
-    } else if (input.justPressed(BTN_RIGHT) || input.justPressed(BTN_DOWN)) {
-      sfx.playMove();
-      engine.advanceFlashcard();
-      if (!engine.currentItem()) engine.startFlashcardDeck(VOCAB_COUNT, wpRng);
-      cardFlipped = false;
+    return;
+  }
+
+  bool wobble = false;
+  int8_t dir = input.pollCrossSubmit(now, wobble);
+  if (wobble) { juice.triggerWobble(now); sfx.playWobble(); return; }
+  if (dir >= 0 && dir < 4) {
+    qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
+    qv.wasCorrect = (dir == qv.correctSlot);
+    if (qv.wasCorrect) {
+      qv.monsterHurt = true;
+      juice.triggerHit(80, 60, 1, 3, true, now);
+      sfx.playMonsterDefeat();
+    } else {
+      juice.triggerMiss(now);
+      sfx.playWrong();
+    }
+    gp3.submitBossAnswer(engine, boss, qv.wasCorrect, now);
+    storage.markDirty();
+  }
+}
+
+void handleTrueFalse(uint32_t now) {
+  if (input.justPressed(BTN_B)) { sfx.playBack(); curScreen = SCR_HOME; return; }
+  if (sprint.finished) {
+    if (input.justPressed(BTN_A)) { sfx.playSelect(); curScreen = SCR_HOME; }
+    return;
+  }
+  if (now >= sprint.endAtMs) {
+    sprint.finished = true;
+    engine.pet.fish += sprint.score / 3;
+    sfx.playChest();
+    storage.markDirty();
+    flushAllSaves(now, true);
+    return;
+  }
+  if (sprint.answered) {
+    if (now - sprint.answeredAt >= 320) nextTrueFalse(now);
+    return;
+  }
+  bool wobble = false;
+  int8_t dir = input.pollCrossSubmit(now, wobble);
+  if (dir == SLOT_LEFT || dir == SLOT_RIGHT) {
+    sprint.answered = true;
+    sprint.answeredAt = now;
+    sprint.total++;
+    sprint.wasCorrect = sprint.puzzle.correctTap(static_cast<uint8_t>(dir));
+    if (sprint.wasCorrect) {
+      sprint.score++; sprint.combo++;
+      sfx.playComboStep(sprint.combo);
+    } else {
+      sprint.combo = 0;
+      juice.triggerMiss(now);
+      sfx.playWrong();
+    }
+  }
+}
+
+void handleSyllable(uint32_t now) {
+  if (input.justPressed(BTN_B)) { sfx.playBack(); curScreen = SCR_HOME; return; }
+  if (syl.wrongFlash && now >= syl.flashUntil) syl.wrongFlash = false;
+  if (syl.solved) {
+    if (now >= syl.flashUntil || input.justPressed(BTN_A)) nextSyllableWord(now);
+    return;
+  }
+  if (input.justPressed(BTN_A)) { syl.puzzle.undo(); sfx.playMove(); return; }
+  bool wobble = false;
+  int8_t dir = input.pollCrossSubmit(now, wobble);
+  if (wobble) { juice.triggerWobble(now); sfx.playWobble(); return; }
+  if (dir == SLOT_UP || dir == SLOT_LEFT || dir == SLOT_RIGHT) {
+    if (syl.puzzle.tap(static_cast<uint8_t>(dir))) {
+      sfx.playComboStep(syl.puzzle.step);
+      if (syl.puzzle.complete()) {
+        syl.solved = true;
+        syl.cleared++;
+        syl.flashUntil = now + 700;
+        if (syl.cleared % 3 == 0) { engine.pet.fish++; storage.markDirty(); }
+        sfx.playMonsterDefeat();
+      }
+    } else {
+      syl.wrongFlash = true;
+      syl.flashUntil = now + 350;
+      juice.triggerMiss(now);
+      sfx.playWrong();
     }
   }
 }
 
 void handleShop(uint32_t now) {
-  if (input.justPressed(BTN_B)) {
-    sfx.playBack();
-    storage.flush(engine, vocabPackCrc, now, true);
-    curScreen = SCR_HOME;
-    return;
-  }
+  if (input.justPressed(BTN_B)) { sfx.playBack(); flushAllSaves(now, true); curScreen = SCR_HOME; return; }
+  if (input.justPressed(BTN_LEFT) || input.justPressed(BTN_RIGHT)) { shopTab = 1 - shopTab; shopIdx = 0; sfx.playMove(); return; }
   if (input.justPressed(BTN_UP))   { shopIdx = (shopIdx + 3) % 4; sfx.playMove(); }
   if (input.justPressed(BTN_DOWN)) { shopIdx = (shopIdx + 1) % 4; sfx.playMove(); }
 
   if (input.justPressed(BTN_A)) {
-    if (shopIdx == 0) {
-      if (now - lastPetHeadMs >= 8000) {
-        lastPetHeadMs = now;
-        engine.pet.mood = min<int>(100, engine.pet.mood + 8);
-        storage.markDirty();
-      }
-      sfx.playPurr();
-      setPetAnim(ANIM_HAPPY, 1800);
-      setSpeech("呼噜呼噜~", 2000);
-      for (int i = 0; i < 3; ++i) spawnParticle(80, 38, 0);
-    } else if (shopIdx == 1) {
-      if (engine.pet.fish >= 2) {
-        engine.pet.fish -= 2;
-        engine.pet.hunger = min<int>(100, engine.pet.hunger + 25);
-        engine.pet.mood   = min<int>(100, engine.pet.mood + 5);
-        sfx.playEat();
-        setPetAnim(ANIM_EAT, 2000);
-        setSpeech("好吃喵!", 2200);
-        for (int i = 0; i < 3; ++i) spawnParticle(80, 40, 2);
-        storage.markDirty();
-      } else {
-        sfx.playWrong();
-        setSpeech("鱼干不足,去远征!", 2200);
-      }
-    } else if (shopIdx == 2) {
-      if (engine.pet.fish >= 5) {
-        engine.pet.fish -= 5;
-        engine.pet.hunger = min<int>(100, engine.pet.hunger + 45);
-        engine.pet.mood   = min<int>(100, engine.pet.mood + 15);
-        sfx.playEat();
-        setPetAnim(ANIM_EAT, 2200);
-        setSpeech("暖暖热牛奶!", 2200);
+    if (shopTab == 0) {
+      if (shopIdx == 0) {
+        if (now - lastPetHeadMs >= 8000) { lastPetHeadMs = now; engine.pet.mood = min<int>(100, engine.pet.mood + 8); storage.markDirty(); }
+        sfx.playPurr(); setPetAnim(ANIM_HAPPY, 1800); setSpeech("呼噜呼噜~", 2000);
         for (int i = 0; i < 3; ++i) spawnParticle(80, 38, 0);
-        storage.markDirty();
+      } else if (shopIdx == 1 && engine.pet.fish >= 2) {
+        engine.pet.fish -= 2; engine.pet.hunger = min<int>(100, engine.pet.hunger + 25); engine.pet.mood = min<int>(100, engine.pet.mood + 5);
+        sfx.playEat(); setPetAnim(ANIM_EAT, 2000); setSpeech("好吃喵!", 2200); storage.markDirty();
+      } else if (shopIdx == 2 && engine.pet.fish >= 5) {
+        engine.pet.fish -= 5; engine.pet.hunger = min<int>(100, engine.pet.hunger + 45); engine.pet.mood = min<int>(100, engine.pet.mood + 15);
+        sfx.playEat(); setPetAnim(ANIM_EAT, 2000); setSpeech("暖暖热牛奶!", 2200); storage.markDirty();
+      } else if (shopIdx == 3 && engine.pet.fish >= 10) {
+        engine.pet.fish -= 10; engine.pet.hunger = 100; engine.pet.mood = 100; engine.pet.exp += 25;
+        sfx.playChest(); setPetAnim(ANIM_HAPPY, 2400); setSpeech("豪华大餐喵!", 2400); storage.markDirty();
       } else {
-        sfx.playWrong();
-        setSpeech("鱼干不足,去远征!", 2200);
+        sfx.playWrong(); setSpeech("鱼干不足,去远征!", 2200);
       }
-    } else if (shopIdx == 3) {
-      if (engine.pet.fish >= 10) {
-        engine.pet.fish -= 10;
-        engine.pet.hunger = 100;
-        engine.pet.mood   = 100;
-        engine.pet.exp    += 25;
-        sfx.playChest();
-        setPetAnim(ANIM_HAPPY, 2400);
-        setSpeech("豪华大餐喵!", 2400);
-        for (int i = 0; i < 4; ++i) spawnParticle(80, 36, 1);
+    } else {
+      bool bought = false;
+      if (gp3.buyOrToggleDeco(engine, static_cast<uint8_t>(shopIdx), bought)) {
+        if (bought) { sfx.playChest(); setSpeech("新家具摆好啦!", 2500); }
+        else { sfx.playSelect(); setSpeech("已切换摆放!", 1800); }
         storage.markDirty();
+        flushAllSaves(now, true);
       } else {
-        sfx.playWrong();
-        setSpeech("鱼干不足,去远征!", 2200);
+        sfx.playWrong(); setSpeech("鱼干不足!", 2000);
       }
     }
   }
 }
 
 void handleStats(uint32_t now) {
-  if (input.justPressed(BTN_B)) {
-    sfx.playBack();
-    storage.flush(engine, vocabPackCrc, now, true);
-    curScreen = SCR_HOME;
-    return;
-  }
-  if (input.justPressed(BTN_LEFT) || input.justPressed(BTN_RIGHT)) {
-    statsPage = 1 - statsPage;
-    sfx.playMove();
-    return;
-  }
-  if (statsPage != 1) return;
+  if (input.justPressed(BTN_B)) { sfx.playBack(); flushAllSaves(now, true); curScreen = SCR_HOME; return; }
+  if (input.justPressed(BTN_LEFT))  { statsPage = (statsPage + 2) % 3; sfx.playMove(); return; }
+  if (input.justPressed(BTN_RIGHT)) { statsPage = (statsPage + 1) % 3; sfx.playMove(); return; }
 
-  if (input.justPressed(BTN_UP))   { settingsIdx = (settingsIdx + 5) % 6; sfx.playMove(); }
-  if (input.justPressed(BTN_DOWN)) { settingsIdx = (settingsIdx + 1) % 6; sfx.playMove(); }
+  if (statsPage == 1) {
+    if (input.justPressed(BTN_UP))   { if (codexCursor > 0) codexCursor--; else codexCursor = 999; sfx.playMove(); }
+    if (input.justPressed(BTN_DOWN)) { codexCursor++; sfx.playMove(); }
+    return;
+  }
+  if (statsPage != 2) return;
+
+  static constexpr int MENU_CNT = 10;
+  if (input.justPressed(BTN_UP))   { menuIdx = (menuIdx + MENU_CNT - 1) % MENU_CNT; sfx.playMove(); }
+  if (input.justPressed(BTN_DOWN)) { menuIdx = (menuIdx + 1) % MENU_CNT; sfx.playMove(); }
 
   if (input.justPressed(BTN_A)) {
-    if (settingsIdx == 0) {
-      sfx.playSelect();
-      beginFreePractice(false, now);
-    } else if (settingsIdx == 1) {
-      sfx.playSelect();
-      beginFreePractice(true, now);
-    } else if (settingsIdx == 2) {
+    if (menuIdx == 0) {
       engine.cfg.sound = engine.cfg.sound ? 0 : 1;
       sfx.enabled = (engine.cfg.sound != 0);
       if (sfx.enabled) sfx.playSelect();
       storage.markDirty();
-    } else if (settingsIdx == 3) {
-      enterScreensaver(now);
-    } else if (settingsIdx == 4) {
-      // Dev preview of evolution screen without altering saved stage
-      evolveFromStage = engine.pet.stage;
-      evolveToStage = static_cast<uint8_t>((engine.pet.stage + 1) % 4);
-      evolveReturnScreen = SCR_STATS;
-      evolveStartMs = now;
-      curScreen = SCR_EVOLVE;
-      sfx.playEvolve();
+      flushAllSaves(now, true);
+    } else {
+      sfx.playSelect();
+      if (menuIdx == 1) beginBossBattle(now);
+      else if (menuIdx == 2) beginTrueFalseSprint(now);
+      else if (menuIdx == 3) beginSyllablePractice(now);
+      else if (menuIdx == 4) beginWifiPortal();
+      else if (menuIdx == 5) beginMultiplayer(now);
+      else if (menuIdx == 6) beginFreePractice(false, now);
+      else if (menuIdx == 7) beginFreePractice(true, now);
+      else if (menuIdx == 8) enterScreensaver(now);
     }
   }
 
-  if (settingsIdx == 5 && input.isDown(BTN_A) && input.heldMs(BTN_A, now) >= 1500) {
-    engine.reset(VOCAB_COUNT);
+  if (menuIdx == MENU_CNT - 1 && input.isDown(BTN_A) && input.heldMs(BTN_A, now) >= 1500) {
+    engine.reset(vocab.wordCount);
+    gp3.save = {};
     sfx.enabled = true;
-    storage.flush(engine, vocabPackCrc, now, true);
+    flushAllSaves(now, true);
     sfx.playBack();
     setSpeech("已重置存档!", 2500);
     curScreen = SCR_HOME;
   }
 }
 
+void handleWifi(uint32_t now) {
+  wifiPortal.loop();
+  if (input.justPressed(BTN_B)) {
+    wifiPortal.stop();
+    sfx.playBack();
+    flushAllSaves(now, true);
+    curScreen = SCR_HOME;
+  }
+}
+
+void handleMulti(uint32_t now) {
+  multi.sendBeacon(now);
+  EspNowEvent ev{};
+  while (multi.popEvent(ev)) {
+    if (ev.packet.type == PKT_DUEL_INVITE && ms.mode == MULTI_LOBBY) {
+      multi.sendDuelAccept(ev.packet.duelSeed);
+      startDuelWithSeed(ev.packet.duelSeed, now);
+    } else if (ev.packet.type == PKT_DUEL_ACCEPT && ms.mode == MULTI_LOBBY) {
+      startDuelWithSeed(ev.packet.duelSeed, now);
+    } else if (ev.packet.type == PKT_DUEL_ROUND_WIN && ms.mode == MULTI_DUEL && ev.packet.roundIdx == ms.round && !ms.roundLocked) {
+      ms.roundLocked = true;
+      ms.peerScore++;
+      qv.answered = true; qv.wasCorrect = false; qv.answeredAt = now;
+      snprintf(qv.statusMsg, sizeof(qv.statusMsg), "对手抢先答对!");
+      qv.statusCol = Col::ORANGE;
+      sfx.playWrong();
+    } else if (ev.packet.type == PKT_VISIT_GIFT) {
+      friendActive = true;
+      friendStage = ev.packet.stage;
+      friendBranch = ev.packet.branch;
+      friendUntilMs = now + 120000;
+      engine.pet.fish += 2;
+      storage.markDirty();
+      sfx.playChest();
+      snprintf(ms.notice, sizeof(ms.notice), "好友串门! +2鱼干!");
+    }
+  }
+
+  if (input.justPressed(BTN_B)) {
+    multi.stop();
+    sfx.playBack();
+    flushAllSaves(now, true);
+    curScreen = SCR_HOME;
+    return;
+  }
+
+  if (ms.mode == MULTI_LOBBY) {
+    if (multi.peerFound()) {
+      if (input.justPressed(BTN_A)) {
+        uint32_t seed = wpRng();
+        multi.sendDuelInvite(seed);
+        startDuelWithSeed(seed, now);
+      } else if (input.justPressed(BTN_RIGHT)) {
+        multi.sendVisitGift(wpRng() % vocab.wordCount);
+        sfx.playPurr();
+        snprintf(ms.notice, sizeof(ms.notice), "已派小喵去串门!");
+      }
+    }
+  } else if (ms.mode == MULTI_DUEL) {
+    if (qv.answered) {
+      if (now - qv.answeredAt >= 850) nextDuelRound(now);
+      return;
+    }
+    bool wobble = false;
+    int8_t dir = input.pollCrossSubmit(now, wobble);
+    if (dir >= 0 && dir < 4 && !ms.roundLocked) {
+      qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
+      if (dir == qv.correctSlot) {
+        ms.roundLocked = true;
+        ms.myScore++;
+        qv.wasCorrect = true;
+        multi.sendDuelRoundWin(ms.round, static_cast<uint16_t>(min<uint32_t>(60000, now - qv.questionShownAt)));
+        snprintf(qv.statusMsg, sizeof(qv.statusMsg), "抢答得分!");
+        qv.statusCol = Col::GREEN;
+        sfx.playComboStep(ms.myScore);
+      } else {
+        qv.wasCorrect = false;
+        snprintf(qv.statusMsg, sizeof(qv.statusMsg), "答错了!");
+        qv.statusCol = Col::RED;
+        juice.triggerMiss(now);
+        sfx.playWrong();
+      }
+    }
+  } else {
+    if (input.justPressed(BTN_A)) { ms.mode = MULTI_LOBBY; sfx.playSelect(); }
+  }
+}
+
+void handleCard(uint32_t now) {
+  if (input.justPressed(BTN_B)) {
+    sfx.playBack(); engine.cancelExpedition(); flushAllSaves(now, true); curScreen = SCR_HOME; return;
+  }
+  const ExpeditionItem* item = engine.currentItem();
+  if (!item) { curScreen = SCR_HOME; return; }
+  if (!cardFlipped) {
+    if (input.justPressed(BTN_A)) { cardFlipped = true; sfx.playSelect(); }
+    else if (input.justPressed(BTN_UP) || input.justPressed(BTN_DOWN) || input.justPressed(BTN_RIGHT)) {
+      sfx.playMove(); engine.advanceFlashcard();
+      if (!engine.currentItem()) engine.startFlashcardDeck(vocab.wordCount, wpRng);
+    }
+  } else {
+    if (input.justPressed(BTN_A) || input.justPressed(BTN_LEFT)) {
+      engine.markFlashcardKnown(item->wordIdx);
+      storage.markDirty(); sfx.playCorrect();
+      engine.advanceFlashcard();
+      if (!engine.currentItem()) engine.startFlashcardDeck(vocab.wordCount, wpRng);
+      cardFlipped = false;
+    } else if (input.justPressed(BTN_RIGHT) || input.justPressed(BTN_DOWN)) {
+      sfx.playMove(); engine.advanceFlashcard();
+      if (!engine.currentItem()) engine.startFlashcardDeck(vocab.wordCount, wpRng);
+      cardFlipped = false;
+    }
+  }
+}
+
+void handleSummary(uint32_t now) {
+  if (input.justPressed(BTN_A) || input.justPressed(BTN_B)) {
+    sfx.playSelect(); setPetAnim(ANIM_HAPPY, 2500); setSpeech("远征辛苦啦喵!", 3000); curScreen = SCR_HOME;
+  }
+}
+
 void handleEvolve(uint32_t now) {
   if ((now - evolveStartMs > 1200) && (input.justPressed(BTN_A) || input.justPressed(BTN_B))) {
     sfx.playSelect();
-    if (evolveReturnScreen == SCR_QUIZ) {
-      prepareCurrentQuestion(now);
-    } else {
-      curScreen = evolveReturnScreen;
-    }
+    if (evolveReturnScreen == SCR_QUIZ) prepareCurrentQuestion(now);
+    else curScreen = evolveReturnScreen;
   }
 }
 
 void handleScreensaver(uint32_t now) {
   for (uint8_t b = 0; b < BTN_COUNT; ++b) {
-    if (input.justPressed(b)) {
-      exitScreensaver();
-      return;
-    }
+    if (input.justPressed(b)) { exitScreensaver(); return; }
   }
   if (juice.screensaverFrameDue(now)) {
     juice.drawScreensaver(disp, engine.pet.stage, now);
@@ -1183,48 +1875,63 @@ void handleScreensaver(uint32_t now) {
 
 // ---------------- Main Setup & Loop ----------------
 void setup() {
+  Serial.setRxBufferSize(1024);
   Serial.begin(115200);
   delay(80);
-  Serial.println("\n[WordPet v2.0] Booting Xueersi XiaoMiao ESP32...");
+  WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
+  Serial.println("\n[WordPet v3.0] Booting Xueersi XiaoMiao ESP32...");
 
-  vocabPackCrc = computePackCrc();
+  vocab.useBuiltIn();
   input.begin(millis());
   initSensors();
   sfx.begin();
   disp.begin();
 
-  bool loaded = storage.load(engine, VOCAB_COUNT, vocabPackCrc, millis());
+  bool loaded = storage.load(engine, vocab.wordCount, vocab.packCrc, millis());
   if (!loaded) {
-    engine.reset(VOCAB_COUNT);
-    storage.flush(engine, vocabPackCrc, millis(), true);
+    engine.reset(vocab.wordCount);
+    storage.flush(engine, vocab.packCrc, millis(), true);
   }
+  if (engine.cfg.activePack >= 1 && engine.cfg.activePack <= 3 && vocab.hasCustomPack(engine.cfg.activePack)) {
+    switchActivePack(engine.cfg.activePack, millis());
+  }
+  gp3.load();
+  dayLog.loadFromFile();
+  syncBootMillis = millis();
+
   bool advancedDay = engine.onColdBoot();
   if (advancedDay) {
-    storage.flush(engine, vocabPackCrc, millis(), true);
+    // Guardian branch perk: restore 10 of the 30 daily hunger decay
+    if (engine.pet.branch == BRANCH_GUARDIAN) {
+      engine.pet.hunger = min<int>(100, engine.pet.hunger + 10);
+    }
+    gp3.shouldEnterBox(engine, currentEpoch(millis()));
+    flushAllSaves(millis(), true);
     char msg[40];
     snprintf(msg, sizeof(msg), "第%u天! 黄金远征x2", engine.day.studyDay);
     setSpeech(msg, 4500);
+  } else {
+    gp3.shouldEnterBox(engine, currentEpoch(millis()));
   }
   sfx.enabled = (engine.cfg.sound != 0);
+  initCompanionHooks();
 
-  // Welcome Splash
+  // Splash
   disp.clear(Col::PANEL_BG);
-  drawPet(disp, 80, 66, engine.pet.stage, ANIM_HAPPY, millis(), 2);
-  disp.drawTextCentered(74, "词宠 WordPet v2", Col::YELLOW);
-  disp.drawTextCentered(94, "600词 7盒记忆远征", Col::CYAN);
+  drawPetWithBranch(disp, 80, 66, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, millis(), 2);
+  disp.drawTextCentered(74, "词宠 WordPet v3", Col::YELLOW);
+  disp.drawTextCentered(94, "GB2312·Boss·双机联机", Col::CYAN);
   disp.show();
   sfx.playBoot();
 
   uint32_t t0 = millis();
-  while (millis() - t0 < 1000) {
-    sfx.update();
-    delay(10);
-  }
+  while (millis() - t0 < 950) { sfx.update(); delay(10); }
   lastUptimeTickMs = millis();
 
-  Serial.printf("[WordPet v2.0] Ready! Day:%u Stage:%u Fish:%u Due:%u Box3+:%u/%u\n",
-                engine.day.studyDay, engine.pet.stage, engine.pet.fish,
-                engine.countDueWords(), engine.countWordsInBoxAtLeast(3), VOCAB_COUNT);
+  Serial.printf("[WordPet v3.0] Ready! Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+                engine.day.studyDay, engine.pet.stage, engine.pet.branch, engine.pet.fish,
+                vocab.packName, vocab.wordCount, CN_FONT_COUNT);
+  while (Serial.available()) Serial.read(); // flush any USB reset glitch bytes
 }
 
 void loop() {
@@ -1232,26 +1939,24 @@ void loop() {
   input.update(now);
   sfx.update();
 
+  // Always-on zero-cost WebSerial companion listener (active even in screensaver!)
+  companion.pollSerial(Serial);
+
   if (curScreen == SCR_SCREENSAVER) {
     handleScreensaver(now);
-    delay(40); // low power 5fps screensaver at 80MHz
+    delay(40);
     return;
   }
 
-  updateSensors(now);
+  updateSensors(now, curScreen == SCR_BOSS);
   updateParticles(now);
   juice.update(now, disp);
 
-  // Tick uptime every 60s (advances study day after 16h for USB desk-pet mode)
   if (now - lastUptimeTickMs >= 60000) {
     lastUptimeTickMs += 60000;
-    if (engine.tickUptime(60)) {
-      storage.flush(engine, vocabPackCrc, now, true);
-    }
+    if (engine.tickUptime(60)) flushAllSaves(now, true);
   }
-
-  // Periodic batched flush (no-op unless dirty >= 10 or dirty > 0 for 60s)
-  storage.flush(engine, vocabPackCrc, now, false);
+  flushAllSaves(now, false);
 
   switch (curScreen) {
     case SCR_HOME:      handleHome(now);      renderHome(now);      break;
@@ -1262,10 +1967,16 @@ void loop() {
     case SCR_SHOP:      handleShop(now);      renderShop(now);      break;
     case SCR_STATS:     handleStats(now);     renderStats(now);     break;
     case SCR_EVOLVE:    handleEvolve(now);    renderEvolve(now);    break;
+    case SCR_RESCUE:    handleRescue(now);    renderRescue(now);    break;
+    case SCR_BOSS:      handleBoss(now);      renderBoss(now);      break;
+    case SCR_TRUEFALSE: handleTrueFalse(now); renderTrueFalse(now); break;
+    case SCR_SYLLABLE:  handleSyllable(now);  renderSyllable(now);  break;
+    case SCR_WIFI:      handleWifi(now);      renderWifi(now);      break;
+    case SCR_MULTI:     handleMulti(now);     renderMulti(now);     break;
     default: break;
   }
 
   disp.setOffset(0, 0);
   disp.show();
-  delay(22); // ~35 FPS crisp animation
+  delay(22);
 }

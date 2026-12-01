@@ -44,6 +44,8 @@ struct CompanionHooks {
   bool (*onPackReady)(void* ctx, uint8_t packId, const char* path) = nullptr;
   bool (*onDeletePack)(void* ctx, uint8_t packId) = nullptr;
   void (*streamCsv)(void* ctx, Print& out) = nullptr;
+  size_t (*exportBackup)(void* ctx, uint8_t* out, size_t capacity) = nullptr;
+  bool (*restoreBackup)(void* ctx, const uint8_t* data, size_t size) = nullptr;
 };
 
 namespace wp_companion_detail {
@@ -332,6 +334,16 @@ public:
     }
   }
 
+  bool writeBackupRaw(Print& out) {
+    if (!hooks_.exportBackup) return false;
+    uint8_t* buf = static_cast<uint8_t*>(malloc(MAX_BACKUP_BYTES));
+    if (!buf) return false;
+    const size_t n = hooks_.exportBackup(hooks_.userCtx, buf, MAX_BACKUP_BYTES);
+    if (n > 0) out.write(buf, n);
+    free(buf);
+    return n > 0;
+  }
+
   void pollSerial(Print& out) {
     for (size_t consumed = 0; consumed < LINE_BYTES && Serial.available() > 0; ++consumed) {
       const int ch = Serial.read();
@@ -361,6 +373,8 @@ private:
   using Fields = wp_companion_detail::CommandFields;
   using Value = wp_companion_detail::Value;
   static constexpr uint32_t MAX_PACK_BYTES = 131072;
+  static constexpr uint32_t MAX_BACKUP_BYTES = 8192;
+  static constexpr uint8_t  BACKUP_UPLOAD_ID = 0xFE;
   static constexpr uint8_t MAX_WEAK_WORDS = 16;
   static constexpr uint16_t MAX_DAY_LOGS = 30;
 
@@ -446,6 +460,10 @@ private:
     if (cmd.matches("PACK_END")) return endPack(out);
     if (cmd.matches("PACK_SELECT")) return selectPack(fields, out);
     if (cmd.matches("PACK_DELETE")) return deletePack(fields, out);
+    if (cmd.matches("BACKUP_EXPORT")) return exportBackupBase64(out);
+    if (cmd.matches("BACKUP_BEGIN")) return beginBackup(fields, out);
+    if (cmd.matches("BACKUP_CHUNK")) return chunkPack(fields, out);
+    if (cmd.matches("BACKUP_END")) return endBackup(out);
     error(out, "cmd");
   }
 
@@ -556,10 +574,14 @@ private:
 
   void cancelUpload() {
     if (!upload_.packId) return;
-    char path[16];
-    packPath(path, upload_.packId, "tmp");
     upload_.file.close();
-    LittleFS.remove(path);
+    if (upload_.packId == BACKUP_UPLOAD_ID) {
+      LittleFS.remove("/state/restore.tmp");
+    } else {
+      char path[16];
+      packPath(path, upload_.packId, "tmp");
+      LittleFS.remove(path);
+    }
     upload_ = {};
   }
 
@@ -631,7 +653,7 @@ private:
 
   void endPack(Print& out) {
     const uint8_t id = upload_.packId;
-    if (!id) return error(out, "state");
+    if (!id || id == BACKUP_UPLOAD_ID) return error(out, "state");
     if (upload_.written != upload_.size) return error(out, "size");
     if (~upload_.runningCrc != upload_.expectedCrc) {
       cancelUpload();
@@ -684,6 +706,85 @@ private:
     if (upload_.packId == id) return error(out, "state");
     if (!hooks_.onDeletePack) return error(out, "unsupported");
     if (!hooks_.onDeletePack(hooks_.userCtx, id)) return error(out, "pack");
+    ok(out);
+  }
+
+  static void encodeBase64Chunk(const uint8_t* data, size_t len, Print& out) {
+    static constexpr char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t i = 0; i < len; i += 3) {
+      const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
+                         (i + 1 < len ? static_cast<uint32_t>(data[i + 1]) << 8 : 0u) |
+                         (i + 2 < len ? static_cast<uint32_t>(data[i + 2]) : 0u);
+      out.write(B64[(v >> 18) & 63]);
+      out.write(B64[(v >> 12) & 63]);
+      out.write(i + 1 < len ? B64[(v >> 6) & 63] : '=');
+      out.write(i + 2 < len ? B64[v & 63] : '=');
+    }
+  }
+
+  void exportBackupBase64(Print& out) {
+    if (!hooks_.exportBackup) return error(out, "unsupported");
+    uint8_t* buf = static_cast<uint8_t*>(malloc(MAX_BACKUP_BYTES));
+    if (!buf) return error(out, "mem");
+    const size_t n = hooks_.exportBackup(hooks_.userCtx, buf, MAX_BACKUP_BYTES);
+    if (!n) {
+      free(buf);
+      return error(out, "backup");
+    }
+    const uint32_t crc = wpCrc32(buf, n);
+    out.print("{\"ok\":true,\"size\":");
+    out.print(static_cast<unsigned long>(n));
+    out.print(",\"crc32\":");
+    out.print(static_cast<unsigned long>(crc));
+    out.print(",\"b64\":\"");
+    encodeBase64Chunk(buf, n, out);
+    out.print("\"}\n");
+    free(buf);
+  }
+
+  void beginBackup(const Fields& fields, Print& out) {
+    using wp_companion_detail::readUnsigned;
+    uint32_t size, crc;
+    if (!readUnsigned(fields[Fields::SIZE], size) || !size || size > MAX_BACKUP_BYTES ||
+        !readUnsigned(fields[Fields::CRC32], crc, true)) {
+      return error(out, "args");
+    }
+    cancelUpload();
+    if (!LittleFS.begin(false, "/littlefs", 5, "spiffs") ||
+        (!LittleFS.exists("/state") && !LittleFS.mkdir("/state"))) return error(out, "fs");
+    upload_.file = LittleFS.open("/state/restore.tmp", "w");
+    if (!upload_.file) return error(out, "fs");
+    upload_.packId = BACKUP_UPLOAD_ID;
+    upload_.size = size;
+    upload_.expectedCrc = crc;
+    ok(out);
+  }
+
+  void endBackup(Print& out) {
+    if (upload_.packId != BACKUP_UPLOAD_ID) return error(out, "state");
+    if (upload_.written != upload_.size) return error(out, "size");
+    if (~upload_.runningCrc != upload_.expectedCrc) {
+      cancelUpload();
+      return error(out, "crc");
+    }
+    const size_t size = upload_.size;
+    upload_.file.close();
+    upload_ = {};
+
+    if (!hooks_.restoreBackup) {
+      LittleFS.remove("/state/restore.tmp");
+      return error(out, "unsupported");
+    }
+    File f = LittleFS.open("/state/restore.tmp", "r");
+    uint8_t* buf = static_cast<uint8_t*>(malloc(size));
+    bool restored = false;
+    if (f && buf && f.size() == size && f.read(buf, size) == size) {
+      restored = hooks_.restoreBackup(hooks_.userCtx, buf, size);
+    }
+    if (f) f.close();
+    if (buf) free(buf);
+    LittleFS.remove("/state/restore.tmp");
+    if (!restored) return error(out, "backup");
     ok(out);
   }
 };

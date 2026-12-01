@@ -131,6 +131,7 @@ private:
     });
     server_.on("/api/cmd", HTTP_POST, [this]() { handlePost(); });
     server_.on("/api/export.csv", HTTP_GET, [this]() { serveCsv(); });
+    server_.on("/api/backup.wpb", HTTP_GET, [this]() { serveBackup(); });
     routesRegistered_ = true;
   }
 
@@ -196,6 +197,14 @@ private:
     startResponse("text/csv");
     ResponsePrint out(server_);
     proto_->writeCsv(out);
+    out.finish();
+  }
+
+  void serveBackup() {
+    server_.sendHeader("Content-Disposition", "attachment; filename=\"wordpet-backup.wpb\"");
+    startResponse("application/octet-stream");
+    ResponsePrint out(server_);
+    proto_->writeBackupRaw(out);
     out.finish();
   }
 };

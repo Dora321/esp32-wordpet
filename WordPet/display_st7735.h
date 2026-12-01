@@ -340,6 +340,9 @@ public:
   }
 
   bool findCnGlyph(uint16_t cp, uint16_t outRows[12]) const {
+#ifdef WP_CN_FONT_PACKED
+    return wpFindCnGlyph12(cp, outRows);
+#else
     int lo = 0, hi = CN_FONT_COUNT - 1;
     while (lo <= hi) {
       int mid = (lo + hi) >> 1;
@@ -352,6 +355,7 @@ public:
       else hi = mid - 1;
     }
     return false;
+#endif
   }
 
   int measureUtf8(const char* s) const {
