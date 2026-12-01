@@ -1,0 +1,510 @@
+{
+  "version": 1,
+  "totalWords": 34942,
+  "totalVolumes": 39,
+  "series": [
+    {
+      "id": "primary",
+      "title": "小学必背全词",
+      "subtitle": "人教版 3-6 年级课标全覆盖",
+      "tag": "小学",
+      "totalWords": 646,
+      "volumes": 1
+    },
+    {
+      "id": "zhongkao",
+      "title": "中考核心词",
+      "subtitle": "百词斩/不背同源 · 初中大纲全词",
+      "tag": "中考",
+      "totalWords": 1938,
+      "volumes": 2
+    },
+    {
+      "id": "gaokao",
+      "title": "高考3500词",
+      "subtitle": "百词斩/不背同源 · 高考核心全词",
+      "tag": "高考",
+      "totalWords": 3686,
+      "volumes": 4
+    },
+    {
+      "id": "cet4",
+      "title": "四级CET-4",
+      "subtitle": "不背同源 · 大学四级真题全词",
+      "tag": "四级",
+      "totalWords": 4474,
+      "volumes": 5
+    },
+    {
+      "id": "cet6",
+      "title": "六级CET-6",
+      "subtitle": "不背同源 · 大学六级核心全词",
+      "tag": "六级",
+      "totalWords": 3952,
+      "volumes": 4
+    },
+    {
+      "id": "kaoyan",
+      "title": "考研核心词",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "tag": "考研",
+      "totalWords": 5031,
+      "volumes": 6
+    },
+    {
+      "id": "toefl",
+      "title": "托福TOEFL",
+      "subtitle": "留学核心 · 托福高频全词",
+      "tag": "留学",
+      "totalWords": 10052,
+      "volumes": 11
+    },
+    {
+      "id": "ielts",
+      "title": "雅思IELTS",
+      "subtitle": "留学核心 · 雅思高频全词",
+      "tag": "留学",
+      "totalWords": 3530,
+      "volumes": 4
+    },
+    {
+      "id": "coder",
+      "title": "程序员英语",
+      "subtitle": "编程 · 硬件 · AI 实战词书",
+      "tag": "极客",
+      "totalWords": 1633,
+      "volumes": 2
+    }
+  ],
+  "books": [
+    {
+      "id": "primary",
+      "series": "primary",
+      "tag": "小学",
+      "title": "小学必背全词",
+      "subtitle": "人教版 3-6 年级课标全覆盖",
+      "count": 646,
+      "wpk": "primary.wpk",
+      "bytes": 25944,
+      "crc32": 600621728
+    },
+    {
+      "id": "zhongkao_1",
+      "series": "zhongkao",
+      "tag": "中考",
+      "title": "中考核心词 · 第1册",
+      "subtitle": "百词斩/不背同源 · 初中大纲全词",
+      "count": 969,
+      "wpk": "zhongkao_1.wpk",
+      "bytes": 46788,
+      "crc32": 3370608981
+    },
+    {
+      "id": "zhongkao_2",
+      "series": "zhongkao",
+      "tag": "中考",
+      "title": "中考核心词 · 第2册",
+      "subtitle": "百词斩/不背同源 · 初中大纲全词",
+      "count": 969,
+      "wpk": "zhongkao_2.wpk",
+      "bytes": 46602,
+      "crc32": 2618546579
+    },
+    {
+      "id": "gaokao_1",
+      "series": "gaokao",
+      "tag": "高考",
+      "title": "高考3500词 · 第1册",
+      "subtitle": "百词斩/不背同源 · 高考核心全词",
+      "count": 922,
+      "wpk": "gaokao_1.wpk",
+      "bytes": 45618,
+      "crc32": 3569339592
+    },
+    {
+      "id": "gaokao_2",
+      "series": "gaokao",
+      "tag": "高考",
+      "title": "高考3500词 · 第2册",
+      "subtitle": "百词斩/不背同源 · 高考核心全词",
+      "count": 922,
+      "wpk": "gaokao_2.wpk",
+      "bytes": 45810,
+      "crc32": 289437716
+    },
+    {
+      "id": "gaokao_3",
+      "series": "gaokao",
+      "tag": "高考",
+      "title": "高考3500词 · 第3册",
+      "subtitle": "百词斩/不背同源 · 高考核心全词",
+      "count": 921,
+      "wpk": "gaokao_3.wpk",
+      "bytes": 45426,
+      "crc32": 680555201
+    },
+    {
+      "id": "gaokao_4",
+      "series": "gaokao",
+      "tag": "高考",
+      "title": "高考3500词 · 第4册",
+      "subtitle": "百词斩/不背同源 · 高考核心全词",
+      "count": 921,
+      "wpk": "gaokao_4.wpk",
+      "bytes": 45500,
+      "crc32": 3844441383
+    },
+    {
+      "id": "cet4_1",
+      "series": "cet4",
+      "tag": "四级",
+      "title": "四级CET-4 · 第1册",
+      "subtitle": "不背同源 · 大学四级真题全词",
+      "count": 896,
+      "wpk": "cet4_1.wpk",
+      "bytes": 43613,
+      "crc32": 1533212920
+    },
+    {
+      "id": "cet4_2",
+      "series": "cet4",
+      "tag": "四级",
+      "title": "四级CET-4 · 第2册",
+      "subtitle": "不背同源 · 大学四级真题全词",
+      "count": 895,
+      "wpk": "cet4_2.wpk",
+      "bytes": 43138,
+      "crc32": 538762228
+    },
+    {
+      "id": "cet4_3",
+      "series": "cet4",
+      "tag": "四级",
+      "title": "四级CET-4 · 第3册",
+      "subtitle": "不背同源 · 大学四级真题全词",
+      "count": 895,
+      "wpk": "cet4_3.wpk",
+      "bytes": 43576,
+      "crc32": 3880598667
+    },
+    {
+      "id": "cet4_4",
+      "series": "cet4",
+      "tag": "四级",
+      "title": "四级CET-4 · 第4册",
+      "subtitle": "不背同源 · 大学四级真题全词",
+      "count": 894,
+      "wpk": "cet4_4.wpk",
+      "bytes": 43537,
+      "crc32": 1421425926
+    },
+    {
+      "id": "cet4_5",
+      "series": "cet4",
+      "tag": "四级",
+      "title": "四级CET-4 · 第5册",
+      "subtitle": "不背同源 · 大学四级真题全词",
+      "count": 894,
+      "wpk": "cet4_5.wpk",
+      "bytes": 43428,
+      "crc32": 2144557360
+    },
+    {
+      "id": "cet6_1",
+      "series": "cet6",
+      "tag": "六级",
+      "title": "六级CET-6 · 第1册",
+      "subtitle": "不背同源 · 大学六级核心全词",
+      "count": 988,
+      "wpk": "cet6_1.wpk",
+      "bytes": 49163,
+      "crc32": 3612006647
+    },
+    {
+      "id": "cet6_2",
+      "series": "cet6",
+      "tag": "六级",
+      "title": "六级CET-6 · 第2册",
+      "subtitle": "不背同源 · 大学六级核心全词",
+      "count": 988,
+      "wpk": "cet6_2.wpk",
+      "bytes": 49365,
+      "crc32": 3278132463
+    },
+    {
+      "id": "cet6_3",
+      "series": "cet6",
+      "tag": "六级",
+      "title": "六级CET-6 · 第3册",
+      "subtitle": "不背同源 · 大学六级核心全词",
+      "count": 988,
+      "wpk": "cet6_3.wpk",
+      "bytes": 49235,
+      "crc32": 1426254887
+    },
+    {
+      "id": "cet6_4",
+      "series": "cet6",
+      "tag": "六级",
+      "title": "六级CET-6 · 第4册",
+      "subtitle": "不背同源 · 大学六级核心全词",
+      "count": 988,
+      "wpk": "cet6_4.wpk",
+      "bytes": 49285,
+      "crc32": 745561262
+    },
+    {
+      "id": "kaoyan_1",
+      "series": "kaoyan",
+      "tag": "考研",
+      "title": "考研核心词 · 第1册",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "count": 839,
+      "wpk": "kaoyan_1.wpk",
+      "bytes": 42062,
+      "crc32": 3872184313
+    },
+    {
+      "id": "kaoyan_2",
+      "series": "kaoyan",
+      "tag": "考研",
+      "title": "考研核心词 · 第2册",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "count": 839,
+      "wpk": "kaoyan_2.wpk",
+      "bytes": 42102,
+      "crc32": 4039419719
+    },
+    {
+      "id": "kaoyan_3",
+      "series": "kaoyan",
+      "tag": "考研",
+      "title": "考研核心词 · 第3册",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "count": 839,
+      "wpk": "kaoyan_3.wpk",
+      "bytes": 41980,
+      "crc32": 800871115
+    },
+    {
+      "id": "kaoyan_4",
+      "series": "kaoyan",
+      "tag": "考研",
+      "title": "考研核心词 · 第4册",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "count": 838,
+      "wpk": "kaoyan_4.wpk",
+      "bytes": 41838,
+      "crc32": 2636210651
+    },
+    {
+      "id": "kaoyan_5",
+      "series": "kaoyan",
+      "tag": "考研",
+      "title": "考研核心词 · 第5册",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "count": 838,
+      "wpk": "kaoyan_5.wpk",
+      "bytes": 42052,
+      "crc32": 1444052674
+    },
+    {
+      "id": "kaoyan_6",
+      "series": "kaoyan",
+      "tag": "考研",
+      "title": "考研核心词 · 第6册",
+      "subtitle": "红宝书体量 · 考研大纲核心词",
+      "count": 838,
+      "wpk": "kaoyan_6.wpk",
+      "bytes": 42034,
+      "crc32": 741425851
+    },
+    {
+      "id": "toefl_1",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第1册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_1.wpk",
+      "bytes": 47083,
+      "crc32": 742840818
+    },
+    {
+      "id": "toefl_2",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第2册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_2.wpk",
+      "bytes": 46345,
+      "crc32": 76822620
+    },
+    {
+      "id": "toefl_3",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第3册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_3.wpk",
+      "bytes": 47260,
+      "crc32": 3943553991
+    },
+    {
+      "id": "toefl_4",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第4册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_4.wpk",
+      "bytes": 46673,
+      "crc32": 3677277209
+    },
+    {
+      "id": "toefl_5",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第5册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_5.wpk",
+      "bytes": 46548,
+      "crc32": 2153638501
+    },
+    {
+      "id": "toefl_6",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第6册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_6.wpk",
+      "bytes": 46599,
+      "crc32": 2736189448
+    },
+    {
+      "id": "toefl_7",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第7册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_7.wpk",
+      "bytes": 46859,
+      "crc32": 25338246
+    },
+    {
+      "id": "toefl_8",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第8册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_8.wpk",
+      "bytes": 47078,
+      "crc32": 647754548
+    },
+    {
+      "id": "toefl_9",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第9册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 914,
+      "wpk": "toefl_9.wpk",
+      "bytes": 46877,
+      "crc32": 1059126503
+    },
+    {
+      "id": "toefl_10",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第10册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 913,
+      "wpk": "toefl_10.wpk",
+      "bytes": 46754,
+      "crc32": 2560620839
+    },
+    {
+      "id": "toefl_11",
+      "series": "toefl",
+      "tag": "留学",
+      "title": "托福TOEFL · 第11册",
+      "subtitle": "留学核心 · 托福高频全词",
+      "count": 913,
+      "wpk": "toefl_11.wpk",
+      "bytes": 46456,
+      "crc32": 748207508
+    },
+    {
+      "id": "ielts_1",
+      "series": "ielts",
+      "tag": "留学",
+      "title": "雅思IELTS · 第1册",
+      "subtitle": "留学核心 · 雅思高频全词",
+      "count": 883,
+      "wpk": "ielts_1.wpk",
+      "bytes": 46627,
+      "crc32": 1540886680
+    },
+    {
+      "id": "ielts_2",
+      "series": "ielts",
+      "tag": "留学",
+      "title": "雅思IELTS · 第2册",
+      "subtitle": "留学核心 · 雅思高频全词",
+      "count": 883,
+      "wpk": "ielts_2.wpk",
+      "bytes": 47050,
+      "crc32": 349263039
+    },
+    {
+      "id": "ielts_3",
+      "series": "ielts",
+      "tag": "留学",
+      "title": "雅思IELTS · 第3册",
+      "subtitle": "留学核心 · 雅思高频全词",
+      "count": 882,
+      "wpk": "ielts_3.wpk",
+      "bytes": 46323,
+      "crc32": 865812702
+    },
+    {
+      "id": "ielts_4",
+      "series": "ielts",
+      "tag": "留学",
+      "title": "雅思IELTS · 第4册",
+      "subtitle": "留学核心 · 雅思高频全词",
+      "count": 882,
+      "wpk": "ielts_4.wpk",
+      "bytes": 46397,
+      "crc32": 3026526818
+    },
+    {
+      "id": "coder_1",
+      "series": "coder",
+      "tag": "极客",
+      "title": "程序员英语 · 第1册",
+      "subtitle": "编程 · 硬件 · AI 实战词书",
+      "count": 816,
+      "wpk": "coder_1.wpk",
+      "bytes": 39194,
+      "crc32": 2201228054
+    },
+    {
+      "id": "coder_2",
+      "series": "coder",
+      "tag": "极客",
+      "title": "程序员英语 · 第2册",
+      "subtitle": "编程 · 硬件 · AI 实战词书",
+      "count": 817,
+      "wpk": "coder_2.wpk",
+      "bytes": 39654,
+      "crc32": 898629740
+    }
+  ]
+}

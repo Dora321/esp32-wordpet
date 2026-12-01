@@ -35,7 +35,17 @@
     .state { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); white-space: nowrap; font-size: 12px; }
     .state::before { content: ""; display: block; width: 7px; height: 7px; background: #8a897d; }
     .state[data-online="true"]::before { background: var(--green); box-shadow: 0 0 0 3px var(--soft); }
-    button, input, textarea { font: inherit; }
+    button, input, textarea, select { font: inherit; }
+    select { min-height: 40px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 5px; background: #fffefa; color: var(--ink); }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .pill { min-height: 32px; padding: 3px 11px; font-size: 13px; border-radius: 99px; }
+    .pill[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: var(--card); }
+    .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+    .book { padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: #fffefa; display: flex; flex-direction: column; gap: 6px; }
+    .book-top { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+    .book-tag { font-size: 11px; padding: 1px 6px; border-radius: 3px; background: var(--soft); color: var(--green); }
+    .book .actions { margin-top: auto; padding-top: 4px; }
+    .book button, .book .button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
     button, .button {
       min-height: 40px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 5px;
       background: var(--card); color: var(--ink); text-decoration: none; cursor: pointer; font-weight: 650;
@@ -211,8 +221,25 @@
       </article>
     </section>
     <section class="grid" id="packs" role="tabpanel" aria-labelledby="tab-packs" hidden>
+      <article class="card full" id="shelfCard">
+        <div class="heading">
+          <div>
+            <h2>词书书架 · 真题分级词库</h2>
+            <p class="muted" id="shelfSummary">加载书架目录中…</p>
+          </div>
+          <label class="actions muted">刷入目标
+            <select id="targetSlot" aria-label="词库槽位">
+              <option value="1">槽位 1</option>
+              <option value="2">槽位 2</option>
+              <option value="3">槽位 3</option>
+            </select>
+          </label>
+        </div>
+        <div class="pills" id="shelfFilters"></div>
+        <div class="shelf" id="shelfGrid"></div>
+      </article>
       <article class="card">
-        <div class="heading"><h2>制作词库</h2></div>
+        <div class="heading"><h2>自定义制作词库</h2></div>
         <p class="muted">粘贴 4–1000 行 CSV。每行依次填写英文、词性、简短释义和完整释义。含逗号的字段用双引号包住。</p>
         <form id="packForm" class="form">
           <label for="packName">词库名称</label>
@@ -220,22 +247,26 @@
           <label for="packCsv">词条 CSV</label>
           <textarea id="packCsv" spellcheck="false" required placeholder="en,pos,cnShort,cnFull&#10;apple,n.,苹果,一种水果"></textarea>
           <div class="actions">
-            <button type="submit" class="primary" data-device id="upload" disabled>导入到掌机</button>
+            <button type="submit" class="primary" data-device id="upload" disabled>导入到选中槽位</button>
             <button type="button" id="downloadPack">下载 .wpk</button>
+            <button type="button" data-device id="uploadWpkBtn" disabled>导入本地 .wpk</button>
+            <input id="wpkFile" type="file" accept=".wpk" hidden>
           </div>
         </form>
       </article>
       <article class="card pack-side">
-        <div class="heading"><h2>示例词库</h2></div>
-        <p class="muted">点选示例即可填入表单。</p>
+        <div class="heading"><h2>快速示例</h2></div>
+        <p class="muted">点选示例即可填入表单，离线时也可直接使用。</p>
         <div class="actions" id="sampleButtons"></div>
         <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
-        <h3>掌机词库</h3>
+        <h3>掌机 3 槽位切换</h3>
         <p class="muted" id="activePack">当前词库 · 等待连接</p>
         <div class="actions">
-          <button data-device data-pack="0" disabled>使用内置600词</button>
-          <button data-device data-pack="1" disabled>使用自定义词库</button>
-          <button data-device id="deletePack" class="danger" disabled>删除自定义词库</button>
+          <button data-device data-pack="0" disabled>内置600词</button>
+          <button data-device data-pack="1" disabled>槽位 1</button>
+          <button data-device data-pack="2" disabled>槽位 2</button>
+          <button data-device data-pack="3" disabled>槽位 3</button>
+          <button data-device id="deletePack" class="danger" disabled>删除所选槽位</button>
         </div>
         <progress id="uploadProgress" aria-label="词库上传进度" max="1" value="0"></progress>
         <p id="uploadDetail" class="muted" aria-live="polite"></p>
@@ -477,7 +508,8 @@
           return;
         }
         // A delayed ACK from a retried chunk must never acknowledge a later command.
-        if (request.cmd === "PACK_CHUNK" ? reply?.seq !== request.args.seq : reply?.seq !== undefined) return;
+        const isChunk = request.cmd === "PACK_CHUNK" || request.cmd === "BACKUP_CHUNK";
+        if (isChunk ? reply?.seq !== request.args.seq : reply?.seq !== undefined) return;
         // Ignore a delayed handshake reply after the connection has moved on.
         if (request.cmd !== "PING" && reply?.proto !== undefined) return;
         if (reply?.ok === true) this.settle(null, reply);
@@ -503,7 +535,7 @@
       byId("connectionState").dataset.online = online;
       byId("connect").textContent = online ? "断开" : (httpMode ? "连接 Wi-Fi 掌机" : "连接掌机");
       byId("connect").disabled = busy || (!httpMode && !serialAvailable);
-      for (const control of deviceControls) control.disabled = busy || !online;
+      for (const control of document.querySelectorAll("[data-device]")) control.disabled = busy || !online;
     }
 
     async function dispose(link) {
@@ -935,16 +967,16 @@
       setTimeout(() => URL.revokeObjectURL(url), 30000);
     }
 
-    async function uploadPack(link, pack) {
+    async function uploadPack(link, pack, slotId = Number(byId("targetSlot").value) || 1) {
       const progress = byId("uploadProgress");
       const detail = byId("uploadDetail");
       const size = pack.length;
       const chunks = Math.ceil(size / 192);
       progress.max = size;
       progress.value = 0;
-      detail.textContent = "正在准备上传…";
+      detail.textContent = "正在准备上传到槽位 " + slotId + "…";
       try {
-        await link.request("PACK_BEGIN", { packId: 1, size, crc32: crc32(pack) });
+        await link.request("PACK_BEGIN", { packId: slotId, size, crc32: crc32(pack) });
         for (let seq = 0; seq < chunks; seq++) {
           const chunk = pack.subarray(seq * 192, (seq + 1) * 192);
           const payload = { seq, b64: btoa(String.fromCharCode(...chunk)), crc: crc32(chunk) };
@@ -961,17 +993,17 @@
             }
           }
           progress.value = Math.min((seq + 1) * 192, size);
-          detail.textContent = "已确认 " + (seq + 1) + "/" + chunks + " 个分块";
+          detail.textContent = "槽位 " + slotId + " · 已确认 " + (seq + 1) + "/" + chunks + " 块";
         }
-        detail.textContent = "掌机正在校验并写入词库…";
+        detail.textContent = "掌机正在校验并写入槽位 " + slotId + "…";
         await link.request("PACK_END", {}, 15000);
       } catch (error) {
         detail.textContent = "上传未完成，可重新发起导入。";
         throw error;
       }
-      detail.textContent = "自定义词库已导入。";
+      detail.textContent = "词库已导入槽位 " + slotId + " 并激活。";
       await refresh(link);
-      notice("自定义词库已导入，可在此切换使用。");
+      notice("词库已刷入槽位 " + slotId + " 并切换生效。");
     }
 
     function packFromForm() {
@@ -1094,8 +1126,21 @@
       event.preventDefault();
       void deviceAction(async link => {
         const pack = packFromForm();
-        if (!confirm("将导入「" + byId("packName").value.trim() + "」到自定义词库（槽位 1）。槽位中如有词库，将被替换。继续吗？")) return;
-        await uploadPack(link, pack);
+        const slot = Number(byId("targetSlot").value) || 1;
+        if (!confirm("将导入「" + byId("packName").value.trim() + "」到槽位 " + slot + "。槽位中原有词库将被替换，继续吗？")) return;
+        await uploadPack(link, pack, slot);
+      });
+    });
+    byId("uploadWpkBtn").addEventListener("click", () => { const f = byId("wpkFile"); f.value = ""; f.click(); });
+    byId("wpkFile").addEventListener("change", event => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      void deviceAction(async link => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.length < 40 || String.fromCharCode(...bytes.subarray(0, 4)) !== "WPK1") throw new Error("不是有效的 .wpk 词库文件。");
+        const slot = Number(byId("targetSlot").value) || 1;
+        if (!confirm("将本地词书「" + file.name + "」刷入槽位 " + slot + "，继续吗？")) return;
+        await uploadPack(link, bytes, slot);
       });
     });
     byId("downloadPack").addEventListener("click", () => {
@@ -1110,19 +1155,91 @@
     });
     document.querySelectorAll("[data-pack]").forEach(button => {
       button.addEventListener("click", () => deviceAction(async link => {
-        await link.request("PACK_SELECT", { packId: Number(button.dataset.pack) });
+        const id = Number(button.dataset.pack);
+        await link.request("PACK_SELECT", { packId: id });
         await refresh(link);
-        notice("已切换掌机词库。");
+        notice(id ? "已切换到槽位 " + id + "。" : "已切换回内置 600 词。");
       }));
     });
     byId("deletePack").addEventListener("click", () => {
-      if (!confirm("将删除掌机上的自定义词库（槽位 1）。继续吗？")) return;
+      const slot = Number(byId("targetSlot").value) || 1;
+      if (!confirm("将删除掌机槽位 " + slot + " 的自定义词库，继续吗？")) return;
       void deviceAction(async link => {
-        await link.request("PACK_DELETE", { packId: 1 });
+        await link.request("PACK_DELETE", { packId: slot });
         await refresh(link);
-        notice("自定义词库已删除。");
+        notice("已删除槽位 " + slot + " 的词库。");
       });
     });
+
+    let shelfData = null;
+    let shelfFilter = "全部";
+    function renderShelf() {
+      if (!shelfData) return;
+      const grid = byId("shelfGrid");
+      const list = shelfData.books.filter(b => shelfFilter === "全部" || b.tag === shelfFilter);
+      grid.replaceChildren(...list.map(book => {
+        const el = document.createElement("div");
+        el.className = "book";
+        el.innerHTML = `<div class="book-top"><strong></strong><span class="book-tag"></span></div><p class="muted"></p><div class="actions"></div>`;
+        el.querySelector("strong").textContent = book.title;
+        el.querySelector(".book-tag").textContent = book.tag;
+        el.querySelector("p").textContent = book.count + " 词 · " + (book.bytes / 1024).toFixed(1) + " KB";
+        const flashBtn = document.createElement("button");
+        flashBtn.type = "button";
+        flashBtn.className = "primary";
+        flashBtn.dataset.device = "";
+        flashBtn.textContent = "刷入掌机";
+        flashBtn.addEventListener("click", () => deviceAction(async link => {
+          const slot = Number(byId("targetSlot").value) || 1;
+          if (!confirm("将「" + book.title + "（" + book.count + "词）」刷入掌机槽位 " + slot + "？")) return;
+          byId("uploadDetail").textContent = "正在下载 " + book.title + "…";
+          const res = await fetch("books/" + book.wpk);
+          if (!res.ok) throw new Error("下载词书失败 (HTTP " + res.status + ")。");
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          if (crc32(bytes) !== book.crc32) throw new Error("词书文件 CRC 校验失败，请重试。");
+          await uploadPack(link, bytes, slot);
+        }));
+        const dl = document.createElement("a");
+        dl.className = "button";
+        dl.href = "books/" + book.wpk;
+        dl.download = book.wpk;
+        dl.textContent = "下载";
+        el.querySelector(".actions").append(flashBtn, dl);
+        return el;
+      }));
+      updateControls();
+    }
+
+    async function loadShelf() {
+      if (httpMode) {
+        byId("shelfSummary").textContent = "离线 Wi-Fi 热点模式：可从电脑访问在线伴侣页下载 .wpk 后，通过下方「导入本地 .wpk」刷入。";
+        return;
+      }
+      try {
+        const res = await fetch("books/manifest.json", { cache: "no-store" });
+        if (!res.ok) throw new Error();
+        shelfData = await res.json();
+        byId("shelfSummary").textContent = "共 " + shelfData.series.length + " 大系列 · " + shelfData.totalVolumes + " 册 · " + shelfData.totalWords.toLocaleString() + " 词（每册 A-Z 均衡分册，一键刷入槽位 1–3）";
+        const tags = ["全部", ...new Set(shelfData.series.map(s => s.tag))];
+        byId("shelfFilters").replaceChildren(...tags.map(tag => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "pill";
+          btn.textContent = tag;
+          btn.setAttribute("aria-pressed", tag === shelfFilter);
+          btn.addEventListener("click", () => {
+            shelfFilter = tag;
+            for (const b of byId("shelfFilters").children) b.setAttribute("aria-pressed", b.textContent === tag);
+            renderShelf();
+          });
+          return btn;
+        }));
+        renderShelf();
+      } catch {
+        byId("shelfSummary").textContent = "当前页面未部署在线词书目录，可使用下方「导入本地 .wpk」或 CSV 制作词库。";
+      }
+    }
+    void loadShelf();
 
     byId("connectionHelp").textContent = httpMode
       ? "掌机 Wi-Fi 模式 · 可离线查看学习记录、同步时间和导入词库。"

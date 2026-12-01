@@ -16,12 +16,22 @@ RAW_BLOCKS = re.compile(
 
 
 def minify_html(source: str) -> str:
-    # Preserve whitespace-sensitive elements and all inline JavaScript.
+    # Preserve textarea/pre verbatim; safely strip leading indentation and full-line comments in style/script.
     parts = RAW_BLOCKS.split(source)
+    out = []
     for index in range(0, len(parts), 3):
-        parts[index] = re.sub(r"<!--.*?-->", "", parts[index], flags=re.DOTALL)
-        parts[index] = re.sub(r"(?m)^[ \t]+(?=<)|^[ \t]*\n", "", parts[index])
-    return "".join(part for index, part in enumerate(parts) if index % 3 != 2).strip()
+        html_chunk = re.sub(r"<!--.*?-->", "", parts[index], flags=re.DOTALL)
+        html_chunk = re.sub(r"(?m)^[ \t]+(?=<)|^[ \t]*\n", "", html_chunk)
+        out.append(html_chunk)
+        if index + 2 < len(parts):
+            block, tag = parts[index + 1], parts[index + 2].lower()
+            if tag in ("style", "script"):
+                block = re.sub(r"(?m)^[ \t]+", "", block)
+                if tag == "script":
+                    block = re.sub(r"(?m)^//[^\n]*\n", "", block)
+                block = re.sub(r"\n{2,}", "\n", block)
+            out.append(block)
+    return "".join(out).strip()
 
 
 def main() -> None:
