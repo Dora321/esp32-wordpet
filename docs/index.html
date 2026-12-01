@@ -387,16 +387,22 @@
       async connect() {
         this.port = await navigator.serial.requestPort();
         await this.port.open({ baudRate: 115200 });
-        // GD32 USB-CDC on XiaoMiao requires DTR=true, RTS=false for bidirectional UART without resetting ESP32.
-        await this.port.setSignals({ dataTerminalReady: true, requestToSend: false });
+        // GD32 USB-CDC on XiaoMiao: DTR=true & RTS=true keeps EN=HIGH and IO0=HIGH while enabling UART RX/TX.
+        await this.port.setSignals({ dataTerminalReady: true, requestToSend: true });
         this.reader = this.port.readable.getReader();
         this.reading = this.readLines(this.reader);
-        try {
-          return await this.request("PING", {}, 2200);
-        } catch (error) {
-          if (!(error instanceof LinkError) || !this.reader) throw error;
-          return this.request("PING");
+        // Drain stale OS/bridge RX bytes before sending handshake, and retry across a ~1.7s USB-open reboot.
+        await new Promise(resolve => setTimeout(resolve, 250));
+        let lastErr;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            return await this.request("PING", {}, 1400);
+          } catch (error) {
+            lastErr = error;
+            if (!(error instanceof LinkError) || !this.reader) throw error;
+          }
         }
+        throw lastErr;
       }
 
       async close() {
@@ -507,11 +513,18 @@
           this.settle(null, reply);
           return;
         }
-        // A delayed ACK from a retried chunk must never acknowledge a later command.
-        const isChunk = request.cmd === "PACK_CHUNK" || request.cmd === "BACKUP_CHUNK";
+        // Strict reply-to-command matching so stale buffered serial lines never mismatch a new command.
+        const c = request.cmd;
+        if (c === "PING" && reply?.proto === undefined) return;
+        if (c === "INFO" && !reply?.snapshot) return;
+        if (c === "SYNC_TIME" && reply?.epoch === undefined) return;
+        if (c === "BACKUP_EXPORT" && reply?.b64 === undefined) return;
+        if (c === "PACK_SELECT" && reply?.activePack === undefined) return;
+        if (c === "PACK_END" && reply?.packId === undefined) return;
+        const isChunk = c === "PACK_CHUNK" || c === "BACKUP_CHUNK";
         if (isChunk ? reply?.seq !== request.args.seq : reply?.seq !== undefined) return;
-        // Ignore a delayed handshake reply after the connection has moved on.
-        if (request.cmd !== "PING" && reply?.proto !== undefined) return;
+        if (c !== "PING" && reply?.proto !== undefined) return;
+        if (c !== "INFO" && reply?.snapshot !== undefined) return;
         if (reply?.ok === true) this.settle(null, reply);
       }
     }
