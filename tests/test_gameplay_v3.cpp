@@ -65,10 +65,11 @@ static void testRescue() {
   WordPetEngine engine;
   GameplayV3 gameplay;
   RescueState rescue;
-  engine.reset(20);
+  engine.reset(61);
+  engine.cfg.newPerDay = 5;
   engine.day.studyDay = 12;
   engine.pet.flags = 0x08;
-  for (uint16_t i = 0; i < 14; ++i) engine.words[i] = {10, 2, 0, 0};
+  for (uint16_t i = 0; i < 40; ++i) engine.words[i] = {10, 2, 0, 0};
   engine.words[14] = {12, 1, 10, 0};
   assert(!gameplay.shouldEnterBox(engine, 0));
   assert(engine.pet.flags == 0x08 && !rescue.start(engine));
@@ -78,6 +79,10 @@ static void testRescue() {
   engine.words[9].lapses = 3;
   const WordPetEngine& view = engine;
   assert(gameplay.shouldEnterBox(view, 0) && engine.pet.flags == 0x08);
+  engine.cfg.newPerDay = 10;
+  for (uint16_t i = 40; i < 59; ++i) engine.words[i] = {10, 2, 0, 0};
+  assert(!gameplay.shouldEnterBox(view, 0));
+  engine.words[59] = {10, 2, 0, 0};
   assert(gameplay.shouldEnterBox(engine, 0) && engine.pet.flags == 0x09);
   uint16_t ranked[3];
   assert(buildRescueBattle(engine, ranked) == 3);
@@ -113,6 +118,77 @@ static void testRescue() {
   assert(rescue.start(engine) && rescue.count == 1 && rescue.words[0] == 0);
   engine.pet.fish = UINT16_MAX;
   assert(rescue.submitAnswer(engine, true) && engine.pet.mood == 100 && engine.pet.fish == UINT16_MAX);
+}
+
+static void testCalibratedDodge() {
+  for (bool reverse : {false, true}) {
+    GameplayV3 gameplay;
+    WordPetEngine engine;
+    engine.reset(8);
+    BossBattle boss;
+    assert(gameplay.normalizedLightDarkness(1000) == -1);
+    gameplay.v35.lightCalibrated = 1;
+    gameplay.v35.lightBrightAdc = reverse ? 400 : 2000;
+    gameplay.v35.lightDarkAdc = reverse ? 2000 : 400;
+    assert(gameplay.normalizedLightDarkness(reverse ? 300 : 2100) == 0);
+    assert(gameplay.normalizedLightDarkness(reverse ? 2100 : 300) == 1000);
+    assert(gameplay.normalizedLightDarkness(1200) == 500);
+
+    engine.day.studyDay = 7;
+    assert(gameplay.startBoss(engine, boss, 0));
+    assert(!gameplay.triggerManualDodge(engine, boss, 0));
+    assert(!gameplay.updateLightDodge(engine, boss, 1200, 0));
+    assert(!gameplay.updateLightDodge(engine, boss, reverse ? 1439 : 961, BossBattle::WAIT_MS));
+    assert(gameplay.updateLightDodge(engine, boss, reverse ? 1440 : 960, BossBattle::WAIT_MS + 50));
+    assert(boss.dodgeSuccess && boss.playerShield == 3 && engine.pet.fish == 6);
+    assert(!gameplay.triggerManualDodge(engine, boss, BossBattle::WAIT_MS + 100));
+    assert(gameplay.triggerManualDodge(engine, boss, BossBattle::WAIT_MS * 2 + 50));
+    assert(boss.dodgeSuccess && boss.playerShield == 3 && engine.pet.fish == 7);
+    gameplay.v35.lightDarkAdc = gameplay.v35.lightBrightAdc + 39;
+    assert(gameplay.normalizedLightDarkness(1200) == -1);
+  }
+}
+
+static void testV35RewardsAndCalendar() {
+  GameplayV3 gameplay;
+  WordPetEngine engine;
+  assert(!gameplay.buyStreakShield(engine));
+  engine.pet.fish = 100;
+  assert(gameplay.buyStreakShield(engine) && gameplay.buyStreakShield(engine));
+  assert(!gameplay.buyStreakShield(engine) && engine.pet.fish == 50);
+  assert(gameplay.recordDailyCompletion(4, 20000) && gameplay.v35.streakDays == 1);
+  assert(!gameplay.recordDailyCompletion(4, 20000));
+  assert(gameplay.recordDailyCompletion(5, 20001) && gameplay.v35.streakDays == 2);
+  assert(gameplay.recordDailyCompletion(6, 20004) && gameplay.v35.streakDays == 5);
+  assert(gameplay.v35.streakShields == 0 && gameplay.v35.bestStreak == 5);
+  assert(gameplay.recordDailyCompletion(8, 20006) && gameplay.v35.streakDays == 1);
+  assert(gameplay.v35.bestStreak == 5);
+
+  assert(gameplay.grantMiniFish(engine, 7) == 7);
+  assert(gameplay.grantMiniFish(engine, 8) == 3);
+  assert(gameplay.grantMiniFish(engine, 1) == 0 && engine.pet.fish == 60);
+  gameplay.v35.dailyMiniFish = 0;
+  engine.pet.fish = UINT16_MAX - 2;
+  assert(gameplay.grantMiniFish(engine, 7) == 2 && gameplay.miniFishRemaining() == 8);
+
+  constexpr uint32_t boundary = 20000 * 86400u - 4 * 3600;
+  assert(!gameplay.advanceCalendarDay(engine, boundary - 1));
+  assert(gameplay.v35.lastAdvanceCalDay == 19999);
+  engine.day.dayFlags |= 1;
+  assert(engine.onColdBoot() && engine.day.studyDay == 2);
+  gameplay.v35.offlineDayAdvanced = 1;
+  assert(!gameplay.advanceCalendarDay(engine, boundary));
+  assert(engine.day.studyDay == 2 && gameplay.v35.lastAdvanceCalDay == 20000);
+  assert(!gameplay.v35.offlineDayAdvanced);
+  assert(gameplay.advanceCalendarDay(engine, boundary + 86400) && engine.day.studyDay == 3);
+
+  gameplay.markMonsterTamed(0);
+  engine.reset(3);
+  engine.words[1].hist = 1;
+  engine.words[2].box = 1;
+  assert(!gameplay.isWordTamed(engine.words[0]) && gameplay.countTamedWords(engine) == 2);
+  engine.reset(3);
+  assert(gameplay.countTamedWords(engine) == 0);
 }
 
 static void testBoss() {
@@ -359,9 +435,11 @@ int main() {
   testBranches();
   testRescue();
   testBoss();
+  testCalibratedDodge();
+  testV35RewardsAndCalendar();
   testQuestions();
   testShopChestAndCodex();
   testDayLog();
   testFestivals();
-  std::puts("WordPet gameplay v3 tests passed (7 groups, 20 syllable words, 400 log appends).");
+  std::puts("PASS: 9 WordPet gameplay v3/v3.5 test groups");
 }

@@ -17,7 +17,7 @@ enum EspNowPacketType : uint8_t {
 };
 
 struct __attribute__((packed)) EspNowPacket {
-  char magic[4] = {'W', 'P', 'N', '1'};
+  char magic[4] = {'W', 'P', 'N', '2'};
   uint8_t type = PKT_BEACON;
   uint8_t stage = 0, branch = 0, decoMask = 0;
   uint16_t senderTag = 0;
@@ -25,8 +25,9 @@ struct __attribute__((packed)) EspNowPacket {
   uint8_t roundIdx = 0;
   uint16_t giftWordIdx = 0;
   uint16_t answerMs = 0;
+  uint32_t packCrc = 0;
 };
-static_assert(sizeof(EspNowPacket) == 19, "ESP-NOW wire packet layout changed");
+static_assert(sizeof(EspNowPacket) == 23, "ESP-NOW wire packet layout changed");
 
 struct EspNowEvent {
   EspNowPacket packet;
@@ -39,7 +40,7 @@ public:
   EspNowMulti(const EspNowMulti&) = delete;
   EspNowMulti& operator=(const EspNowMulti&) = delete;
 
-  bool begin(uint8_t myStage, uint8_t myBranch, uint8_t myDeco) {
+  bool begin(uint8_t myStage, uint8_t myBranch, uint8_t myDeco, uint32_t myPackCrc) {
     if (active_) return true;
     if (WiFi.getMode() != WIFI_OFF || !WiFi.mode(WIFI_STA)) return false;
     uint8_t mac[6];
@@ -58,6 +59,7 @@ public:
     local_.stage = myStage;
     local_.branch = myBranch;
     local_.decoMask = myDeco;
+    local_.packCrc = myPackCrc;
     std::memcpy(localMac_, mac, sizeof(localMac_));
     local_.senderTag = tagFromMac(mac);
     beaconSent_ = false;
@@ -145,6 +147,14 @@ public:
   uint8_t peerStage() const { return peerSnapshot().stage; }
   uint8_t peerBranch() const { return peerSnapshot().branch; }
   uint8_t peerDeco() const { return peerSnapshot().decoMask; }
+  uint32_t peerPackCrc() const { return peerSnapshot().packCrc; }
+
+  bool localWinsTie() const {
+    portENTER_CRITICAL(&mux_);
+    const bool first = std::memcmp(localMac_, peerMac_, sizeof(localMac_)) < 0;
+    portEXIT_CRITICAL(&mux_);
+    return first;
+  }
 
 private:
   static constexpr uint8_t QUEUE_SIZE = 16;
@@ -208,7 +218,7 @@ private:
     if (!info || !info->src_addr || !data || len != static_cast<int>(sizeof(EspNowPacket))) return;
     EspNowPacket packet;
     std::memcpy(&packet, data, sizeof(packet));
-    if (std::memcmp(packet.magic, "WPN1", sizeof(packet.magic)) != 0 ||
+    if (std::memcmp(packet.magic, "WPN2", sizeof(packet.magic)) != 0 ||
         packet.type < PKT_BEACON || packet.type > PKT_VISIT_GIFT ||
         packet.senderTag != tagFromMac(info->src_addr) ||
         (packet.type == PKT_DUEL_ROUND_WIN && packet.roundIdx >= 5)) return;
@@ -223,7 +233,7 @@ private:
     if (found_ && std::memcmp(mac, peerMac_, sizeof(peerMac_)) != 0) return;
     const bool unchangedBeacon = found_ && packet.type == PKT_BEACON &&
                                  packet.stage == peer_.stage && packet.branch == peer_.branch &&
-                                 packet.decoMask == peer_.decoMask;
+                                 packet.decoMask == peer_.decoMask && packet.packCrc == peer_.packCrc;
     if (!found_) {
       found_ = true;
       std::memcpy(peerMac_, mac, sizeof(peerMac_));

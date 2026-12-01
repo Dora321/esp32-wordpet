@@ -50,7 +50,7 @@ struct CfgSaveV2 {
   uint8_t sound = 1;
   uint8_t volume = 2;
   uint8_t activePack = 0;
-  uint8_t newPerDay = 5;
+  uint8_t newPerDay = 10;
 };
 
 enum QuestionType : uint8_t { Q_EN_TO_CN = 0, Q_CN_TO_EN = 1, Q_FILL_BLANK = 2 };
@@ -61,11 +61,14 @@ struct ExpeditionItem {
   uint8_t hp;
   uint8_t maxHp;
   uint8_t stageStep;
-  bool isNew;
-  bool isDue;
-  bool flashcardDone;
-  bool firstOfDayDone;
+  uint8_t isNew : 1;
+  uint8_t isDue : 1;
+  uint8_t flashcardDone : 1;
+  uint8_t firstOfDayDone : 1;
+  uint8_t isRequeue : 1;
+  uint8_t requeuedOnce : 1;
 };
+static_assert(sizeof(ExpeditionItem) == 6, "Expedition flags must fit in one byte");
 
 struct ExpeditionSummary {
   uint16_t answered, correct, promoted, newLearned, monstersDefeated, fishEarned, expEarned;
@@ -137,6 +140,8 @@ public:
   uint8_t queuedForQuizBits[BITMAP_BYTES]{};
   uint8_t newStudiedToday = 0;
   uint8_t earlyCorrectCounter = 0;
+  uint8_t miniFishCapRemaining = UINT8_MAX;
+  uint16_t extraBox2 = 0, extraBox4 = 0, extraBox5 = 0;
 
   ExpeditionItem items[WP_MAX_WORDS]{};
   ExpeditionSummary summary{};
@@ -156,6 +161,8 @@ public:
     std::fill_n(queuedForQuizBits, BITMAP_BYTES, 0);
     newStudiedToday = 0;
     earlyCorrectCounter = 0;
+    miniFishCapRemaining = UINT8_MAX;
+    extraBox2 = extraBox4 = extraBox5 = 0;
     startSession(IDLE, count);
   }
 
@@ -172,6 +179,24 @@ public:
     }
     advanceStudyDay();
     return true;
+  }
+
+  static uint32_t localStudyCalendarDay(uint32_t epoch, int16_t tzMin) {
+    if (!epoch) return 0;
+    return std::max<int64_t>(0, (int64_t{epoch} + tzMin * 60 - 4 * 3600) / 86400);
+  }
+
+  bool advanceIfCalendarDayChanged(uint32_t nowEpoch, int16_t tzMin, uint32_t& lastAdvanceCalDay) {
+    if (!nowEpoch) return false;
+    const uint32_t calDay = localStudyCalendarDay(nowEpoch, tzMin);
+    if (!lastAdvanceCalDay) {
+      lastAdvanceCalDay = calDay;
+    } else if (calDay > lastAdvanceCalDay) {
+      lastAdvanceCalDay = calDay;
+      advanceStudyDay();
+      return true;
+    }
+    return false;
   }
 
   bool firstAnsweredToday(uint16_t wordIdx) const {
@@ -195,7 +220,8 @@ public:
     });
     uint8_t* selected = selectedBuf_;
     std::fill_n(selected, BITMAP_BYTES, 0);
-    for (uint16_t i = 0; i < std::min<uint16_t>(15, size); ++i) {
+    const auto reviewLimit = std::clamp<uint16_t>((size + 1) / 2, 15, 30);
+    for (uint16_t i = 0; i < std::min(reviewLimit, size); ++i) {
       const uint16_t wordIdx = candidates[i];
       addItem(wordIdx, words[wordIdx].lapses >= 2 ? 2 : 1, false, true);
       setBit(selected, wordIdx);
@@ -206,7 +232,7 @@ public:
       if (words[i].box == 0 && !firstAnsweredToday(i)) candidates[size++] = i;
     }
     shuffle(candidates, size, rng);
-    const int newLimit = std::max<int>(0, cfg.newPerDay - newStudiedToday);
+    const uint8_t newLimit = dailyNewLimit();
     uint16_t newItems = 0;
     for (bool queued : {true, false}) {
       for (uint16_t i = 0; i < size && newItems < newLimit; ++i) {
@@ -220,7 +246,8 @@ public:
 
     size = 0;
     for (uint16_t i = 0; i < vocabCount; ++i) {
-      if (words[i].box >= 1 && !hasBit(selected, i)) candidates[size++] = i;
+      if (words[i].box >= 1 && !hasBit(selected, i) &&
+          (!isDue(words[i]) || firstAnsweredToday(i))) candidates[size++] = i;
     }
     std::sort(candidates, candidates + size, [this](uint16_t a, uint16_t b) {
       if (isQueued(a) != isQueued(b)) return isQueued(a);
@@ -300,6 +327,11 @@ public:
     if (item.isNew && type != currentQuestionType()) return result;
     correct = correct && !isDontKnow;
     result.correct = correct;
+    if (mode == DAILY_EXPEDITION && !correct && !item.isRequeue &&
+        !item.requeuedOnce && itemCount < WP_MAX_WORDS) {
+      item.requeuedOnce = true;
+      items[itemCount++] = {item.wordIdx, 1, 1, 0, false, false, true, true, true, true};
+    }
     if (item.isNew) item.flashcardDone = true;
     clearBit(queuedForQuizBits, item.wordIdx);
     stat.answered = addCapped<uint32_t>(stat.answered, 1);
@@ -326,10 +358,13 @@ public:
       if (item.isNew) ++newStudiedToday;
       updateWord(item.wordIdx, correct, type, result);
       if (correct) grantStudyReward(item.isNew, result);
-    } else if (correct && !eligible) {
+    } else if (correct && !eligible && !item.isRequeue) {
       if (++earlyCorrectCounter == 3) {
         earlyCorrectCounter = 0;
-        result.fishGained = 1;
+        if (miniFishCapRemaining) {
+          result.fishGained = grantCappedFish(1);
+          if (miniFishCapRemaining != UINT8_MAX) miniFishCapRemaining -= result.fishGained;
+        }
       }
     }
 
@@ -337,7 +372,7 @@ public:
       ++summary.monstersDefeated;
       stat.monstersDefeated = addCapped<uint16_t>(stat.monstersDefeated, 1);
     }
-    pet.fish = addCapped<uint16_t>(pet.fish, result.fishGained);
+    if (eligible) result.fishGained = grantCappedFish(result.fishGained);
     summary.fishEarned = addCapped<uint16_t>(summary.fishEarned, result.fishGained);
     summary.expEarned = addCapped<uint16_t>(summary.expEarned, result.expGained);
     if ((!correct || result.monsterDefeated) && ++itemIndex == itemCount) completeSession();
@@ -345,9 +380,9 @@ public:
   }
 
   uint8_t evaluateStage() {
-    if (countWordsInBoxAtLeast(5) >= 150) pet.stage = std::max<uint8_t>(pet.stage, 3);
-    else if (countWordsInBoxAtLeast(4) >= 80) pet.stage = std::max<uint8_t>(pet.stage, 2);
-    else if (countWordsInBoxAtLeast(3) >= 30) pet.stage = std::max<uint8_t>(pet.stage, 1);
+    if (countWordsInBoxAtLeast(5) + extraBox5 >= 200) pet.stage = std::max<uint8_t>(pet.stage, 3);
+    else if (countWordsInBoxAtLeast(4) + extraBox4 >= 60) pet.stage = std::max<uint8_t>(pet.stage, 2);
+    else if (countWordsInBoxAtLeast(2) + extraBox2 >= 10) pet.stage = std::max<uint8_t>(pet.stage, 1);
     return pet.stage;
   }
 
@@ -359,8 +394,30 @@ public:
     return countWords([this](const WordState& word) { return isDue(word); });
   }
 
+  uint16_t countUnansweredDueWords() const {
+    uint16_t count = 0;
+    for (uint16_t i = 0; i < vocabCount; ++i) {
+      if (isDue(words[i]) && !firstAnsweredToday(i)) ++count;
+    }
+    return count;
+  }
+
+  uint16_t grantCappedFish(uint16_t amount) {
+    const uint16_t before = pet.fish;
+    pet.fish = addCapped<uint16_t>(before, amount);
+    return pet.fish - before;
+  }
+
   uint16_t countOverdueWords() const {
     return countWords([this](const WordState& word) { return word.box >= 1 && word.dueDay < day.studyDay; });
+  }
+
+  uint8_t dailyNewLimit() const {
+    const uint16_t overdue = countOverdueWords();
+    const uint8_t baseNew = std::max<uint8_t>(1, cfg.newPerDay);
+    const int left = std::max<int>(0, cfg.newPerDay - newStudiedToday);
+    if (overdue > baseNew * 9) return 0;
+    return overdue > baseNew * 6 ? left / 2 : left;
   }
 
   uint16_t countWeakWords() const {
@@ -445,7 +502,7 @@ private:
   }
 
   void addItem(uint16_t wordIdx, uint8_t hp, bool isNew, bool due) {
-    items[itemCount++] = {wordIdx, hp, hp, 0, isNew, due, !isNew, firstAnsweredToday(wordIdx)};
+    items[itemCount++] = {wordIdx, hp, hp, 0, isNew, due, !isNew, firstAnsweredToday(wordIdx), false, false};
   }
 
   void completeSession() {

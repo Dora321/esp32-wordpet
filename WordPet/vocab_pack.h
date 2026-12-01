@@ -295,17 +295,23 @@ public:
       if (!getCustomWord(idx, word)) return false;
       wp_vocab_detail::fillDistractors(word, idx, wordCount);
     } else {
-      const VocabWord& source = VOCAB_LIST[idx];
-      wp_vocab_detail::copyBuiltInString(word.en, source.en);
-      word.posId = source.posId;
-      wp_vocab_detail::copyBuiltInString(word.pos, source.pos);
-      wp_vocab_detail::copyBuiltInString(word.cnShort, source.cnShort);
-      wp_vocab_detail::copyBuiltInString(word.cnFull, source.cnFull);
-      memcpy(word.distractors, source.distractors, sizeof(word.distractors));
-      word.blankPos = source.blankPos;
-      memcpy(word.blankWrong, source.blankWrong, sizeof(word.blankWrong));
+      return getBuiltInWord(idx, out);
     }
     out = word;
+    return true;
+  }
+
+  static bool getBuiltInWord(uint16_t idx, VocabView& word) {
+    if (idx >= VOCAB_COUNT) return false;
+    const VocabWord& source = VOCAB_LIST[idx];
+    wp_vocab_detail::copyBuiltInString(word.en, source.en);
+    word.posId = source.posId;
+    wp_vocab_detail::copyBuiltInString(word.pos, source.pos);
+    wp_vocab_detail::copyBuiltInString(word.cnShort, source.cnShort);
+    wp_vocab_detail::copyBuiltInString(word.cnFull, source.cnFull);
+    memcpy(word.distractors, source.distractors, sizeof(word.distractors));
+    word.blankPos = source.blankPos;
+    memcpy(word.blankWrong, source.blankWrong, sizeof(word.blankWrong));
     return true;
   }
 

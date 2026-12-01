@@ -241,6 +241,24 @@ public:
     return true;
   }
 
+  // Read an inactive slot without replacing the active engine or its daily state.
+  bool countSlotBoxes(uint8_t slot, uint16_t count, uint32_t packCrc,
+                      uint16_t& box2, uint16_t& box4, uint16_t& box5) {
+    box2 = box4 = box5 = 0;
+    if (count > WP_MAX_WORDS || !begin()) return false;
+    std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[wordStateFileSize(count)]);
+    SaveLocation location = NONE;
+    if (!data || !findSlotFile(slot, count, packCrc, data.get(), location)) return false;
+    const uint8_t* bytes = data.get() + wp_storage_detail::DATA_OFFSET;
+    for (uint16_t i = 0; i < count; ++i, bytes += sizeof(WordState)) {
+      const uint8_t box = bytes[2] & 7;
+      box2 += box >= 2;
+      box4 += box >= 4;
+      box5 += box >= 5;
+    }
+    return true;
+  }
+
 private:
   static constexpr uint8_t SCHEMA = 2;
   enum SaveLocation { NONE, PRIMARY, BACKUP };

@@ -30,6 +30,22 @@ struct GameplaySaveV3 {
   uint8_t tamedBits[(WP_MAX_WORDS + 7) / 8]{};
 };
 
+struct __attribute__((packed)) GameplaySaveV35 {
+  uint8_t ver = 1;
+  uint8_t lightCalibrated = 0;
+  uint16_t lightBrightAdc = 2000, lightDarkAdc = 400;
+  uint16_t streakDays = 0, bestStreak = 0;
+  uint8_t streakShields = 0;
+  uint8_t dailyMiniFish = 0;
+  uint32_t lastAdvanceCalDay = 0;
+  uint16_t slotBox2[4]{}, slotBox4[4]{}, slotBox5[4]{};
+  uint16_t bestSprintScore = 0, bestSyllableCleared = 0;
+  uint16_t lastStreakDay = 0;
+  uint8_t offlineDayAdvanced = 0;
+  uint32_t lastStreakCalDay = 0;
+};
+static_assert(sizeof(GameplaySaveV35) == 51, "v35 save layout changed");
+
 struct __attribute__((packed)) DayLogEntry {
   uint16_t studyDay;
   uint32_t epoch;
@@ -229,7 +245,7 @@ inline BranchPerks getBranchPerks(uint8_t branch) {
 
 namespace wp_gameplay_detail {
 inline void grantFish(WordPetEngine& engine, uint16_t amount) {
-  engine.pet.fish = std::min<uint32_t>(UINT16_MAX, uint32_t{engine.pet.fish} + amount);
+  engine.grantCappedFish(amount);
 }
 
 template<std::size_t Capacity, class ComesBefore>
@@ -343,24 +359,30 @@ public:
 
   // True signals a new dodge. GameplayV3 settles its fish reward for a weekly battle.
   bool updateLightDodge(int lightAdc, uint32_t nowMs) {
+    return updateLightDodge(lightAdc, nowMs, -1);
+  }
+
+  bool updateLightDodge(int lightAdc, uint32_t nowMs, int darkness) {
     update(nowMs);
     if (!active() || lightAdc < 0) return false;
+    const bool calibrated = darkness >= 0;
+    const int sample = calibrated ? darkness : lightAdc;
     if (!hasAmbient_) {
-      ambientLight = lightAdc;
+      ambientLight = sample;
       hasAmbient_ = true;
     } else if (phase == BOSS_CHARGING) {
-      if (lightAdc < int64_t{ambientLight} * 65 / 100 ||
-          (ambientLight > 550 && lightAdc < 350)) {
-        dodgeSuccess = true;
-        phase = BOSS_WAITING;
-        phaseStartedMs_ = nowMs;
-        if (weekly_ && pendingDodgeFish_ < UINT16_MAX) ++pendingDodgeFish_;
-        return true;
-      }
+      const bool covered = calibrated ? darkness >= ambientLight + 150 :
+          lightAdc < int64_t{ambientLight} * 65 / 100 || (ambientLight > 550 && lightAdc < 350);
+      if (covered) return dodge(nowMs);
     } else {
-      ambientLight = static_cast<int>((int64_t{ambientLight} * 7 + lightAdc + 4) / 8);
+      ambientLight = static_cast<int>((int64_t{ambientLight} * 7 + sample + 4) / 8);
     }
     return false;
+  }
+
+  bool triggerManualDodge(uint32_t nowMs) {
+    update(nowMs);
+    return phase == BOSS_CHARGING && dodge(nowMs);
   }
 
 private:
@@ -370,6 +392,14 @@ private:
   uint16_t pendingDodgeFish_ = 0;
   bool hasAmbient_ = false;
   bool weekly_ = false;
+
+  bool dodge(uint32_t nowMs) {
+    dodgeSuccess = true;
+    phase = BOSS_WAITING;
+    phaseStartedMs_ = nowMs;
+    if (weekly_ && pendingDodgeFish_ < UINT16_MAX) ++pendingDodgeFish_;
+    return true;
+  }
 
   bool start(const WordPetEngine& engine, bool weekly, uint32_t nowMs, uint32_t (*rng)()) {
     *this = {};
@@ -566,7 +596,73 @@ class GameplayV3 {
 public:
   static constexpr uint8_t CHEST_DECO_FLAG = 0x80;
   static constexpr uint8_t DECO_PRICES[4] = {12, 18, 15, 24};
+  static constexpr uint8_t SHIELD_PRICE = 25;
+  static constexpr uint8_t MAX_SHIELDS = 2;
+  static constexpr uint8_t DAILY_MINI_FISH_CAP = 10;
   GameplaySaveV3 save;
+  GameplaySaveV35 v35;
+
+  int normalizedLightDarkness(int adc) const {
+    const int span = int{v35.lightDarkAdc} - v35.lightBrightAdc;
+    if (!v35.lightCalibrated || (span > -40 && span < 40)) return -1;
+    return std::clamp((adc - v35.lightBrightAdc) * 1000 / span, 0, 1000);
+  }
+
+  uint8_t miniFishRemaining() const {
+    return DAILY_MINI_FISH_CAP - std::min<uint8_t>(DAILY_MINI_FISH_CAP, v35.dailyMiniFish);
+  }
+
+  uint8_t grantMiniFish(WordPetEngine& engine, uint16_t amount) {
+    const uint8_t granted = engine.grantCappedFish(std::min<uint16_t>(miniFishRemaining(), amount));
+    v35.dailyMiniFish += granted;
+    return granted;
+  }
+
+  bool buyStreakShield(WordPetEngine& engine) {
+    if (v35.streakShields >= MAX_SHIELDS || engine.pet.fish < SHIELD_PRICE) return false;
+    engine.pet.fish -= SHIELD_PRICE;
+    ++v35.streakShields;
+    return true;
+  }
+
+  bool recordDailyCompletion(uint16_t studyDay, uint32_t calDay = 0) {
+    if (studyDay <= v35.lastStreakDay) return false;
+    uint32_t gap = studyDay - v35.lastStreakDay - 1;
+    if (v35.lastStreakCalDay && calDay > v35.lastStreakCalDay) {
+      gap = std::max(gap, calDay - v35.lastStreakCalDay - 1);
+    }
+    if (v35.streakDays && gap <= v35.streakShields) {
+      v35.streakShields -= gap;
+      v35.streakDays = std::min<uint32_t>(UINT16_MAX, uint32_t{v35.streakDays} + gap + 1);
+    } else {
+      v35.streakDays = 1;
+    }
+    v35.bestStreak = std::max<uint16_t>(+v35.bestStreak, +v35.streakDays);
+    v35.lastStreakDay = studyDay;
+    v35.lastStreakCalDay = calDay;
+    return true;
+  }
+
+  bool advanceCalendarDay(WordPetEngine& engine, uint32_t epoch) {
+    uint32_t anchor = v35.lastAdvanceCalDay;
+    if (v35.offlineDayAdvanced) {
+      const uint32_t calDay = WordPetEngine::localStudyCalendarDay(epoch, engine.day.tzMin);
+      if (calDay && calDay >= anchor) {
+        // One offline rollover already covered the transition before sync.
+        anchor = calDay;
+        v35.offlineDayAdvanced = false;
+      }
+    }
+    const bool advanced = engine.advanceIfCalendarDayChanged(epoch, engine.day.tzMin, anchor);
+    v35.lastAdvanceCalDay = anchor;
+    return advanced;
+  }
+
+  static bool isWordTamed(const WordState& w) { return w.hist != 0 || w.box >= 1; }
+
+  static uint16_t countTamedWords(const WordPetEngine& engine) {
+    return std::count_if(engine.words, engine.words + engine.vocabCount, isWordTamed);
+  }
 
   PetBranch evaluateBranch(WordPetEngine& engine) const { return ::evaluateBranch(engine, save); }
 
@@ -582,7 +678,8 @@ public:
   }
 
   bool shouldEnterBox(const WordPetEngine& engine, uint32_t nowEpoch) const {
-    return engine.countOverdueWords() >= 15 ||
+    const uint16_t threshold = std::max<uint16_t>(40, std::max<uint8_t>(1, engine.cfg.newPerDay) * 6);
+    return engine.countOverdueWords() >= threshold ||
            (save.lastSeenEpoch && nowEpoch > save.lastSeenEpoch &&
             nowEpoch - save.lastSeenEpoch >= 3u * 86400u);
   }
@@ -607,7 +704,13 @@ public:
   }
 
   bool updateLightDodge(WordPetEngine& engine, BossBattle& battle, int lightAdc, uint32_t nowMs) {
-    const bool dodged = battle.updateLightDodge(lightAdc, nowMs);
+    const bool dodged = battle.updateLightDodge(lightAdc, nowMs, normalizedLightDarkness(lightAdc));
+    collectDodgeFish(engine, battle);
+    return dodged;
+  }
+
+  bool triggerManualDodge(WordPetEngine& engine, BossBattle& battle, uint32_t nowMs) {
+    const bool dodged = battle.triggerManualDodge(nowMs);
     collectDodgeFish(engine, battle);
     return dodged;
   }
@@ -687,7 +790,76 @@ public:
     return count;
   }
 
+  static constexpr std::size_t V35_SAVE_BYTES = sizeof(GameplaySaveV35);
+
+  bool decodeV35(const uint8_t* bytes, std::size_t size) {
+    if (!bytes || size != V35_SAVE_BYTES || bytes[0] != 1) return false;
+    using namespace wp_storage_detail;
+    v35.ver = bytes[0];
+    v35.lightCalibrated = bytes[1] != 0;
+    v35.lightBrightAdc = readLe16(bytes + 2);
+    v35.lightDarkAdc = readLe16(bytes + 4);
+    v35.streakDays = readLe16(bytes + 6);
+    v35.bestStreak = readLe16(bytes + 8);
+    v35.streakShields = std::min(MAX_SHIELDS, bytes[10]);
+    v35.dailyMiniFish = std::min(DAILY_MINI_FISH_CAP, bytes[11]);
+    v35.lastAdvanceCalDay = readLe32(bytes + 12);
+    for (uint8_t i = 0; i < 4; ++i) {
+      v35.slotBox2[i] = readLe16(bytes + 16 + i * 2);
+      v35.slotBox4[i] = readLe16(bytes + 24 + i * 2);
+      v35.slotBox5[i] = readLe16(bytes + 32 + i * 2);
+    }
+    v35.bestSprintScore = readLe16(bytes + 40);
+    v35.bestSyllableCleared = readLe16(bytes + 42);
+    v35.lastStreakDay = readLe16(bytes + 44);
+    v35.offlineDayAdvanced = bytes[46] != 0;
+    v35.lastStreakCalDay = readLe32(bytes + 47);
+    return true;
+  }
+
+  void encodeV35(uint8_t (&bytes)[V35_SAVE_BYTES]) const {
+    using namespace wp_storage_detail;
+    bytes[0] = v35.ver;
+    bytes[1] = v35.lightCalibrated;
+    writeLe16(bytes + 2, v35.lightBrightAdc);
+    writeLe16(bytes + 4, v35.lightDarkAdc);
+    writeLe16(bytes + 6, v35.streakDays);
+    writeLe16(bytes + 8, v35.bestStreak);
+    bytes[10] = v35.streakShields;
+    bytes[11] = v35.dailyMiniFish;
+    writeLe32(bytes + 12, v35.lastAdvanceCalDay);
+    for (uint8_t i = 0; i < 4; ++i) {
+      writeLe16(bytes + 16 + i * 2, v35.slotBox2[i]);
+      writeLe16(bytes + 24 + i * 2, v35.slotBox4[i]);
+      writeLe16(bytes + 32 + i * 2, v35.slotBox5[i]);
+    }
+    writeLe16(bytes + 40, v35.bestSprintScore);
+    writeLe16(bytes + 42, v35.bestSyllableCleared);
+    writeLe16(bytes + 44, v35.lastStreakDay);
+    bytes[46] = v35.offlineDayAdvanced;
+    writeLe32(bytes + 47, v35.lastStreakCalDay);
+  }
+
 #ifdef ARDUINO
+  bool loadV35() {
+    Preferences prefs;
+    v35 = {};
+    if (!prefs.begin("wp2", false)) return false;
+    if (!prefs.isKey("v35")) return true;
+    uint8_t bytes[V35_SAVE_BYTES];
+    return prefs.getBytesLength("v35") == sizeof(bytes) &&
+           prefs.getBytes("v35", bytes, sizeof(bytes)) == sizeof(bytes) &&
+           decodeV35(bytes, sizeof(bytes));
+  }
+
+  bool flushV35() const {
+    Preferences prefs;
+    if (!prefs.begin("wp2", false)) return false;
+    uint8_t bytes[V35_SAVE_BYTES];
+    encodeV35(bytes);
+    return prefs.putBytes("v35", bytes, sizeof(bytes)) == sizeof(bytes);
+  }
+
   // A missing v3 key is a new extension save, including when wp2 predates v3.
   bool load() {
     Preferences prefs;

@@ -96,6 +96,26 @@ static void testStudyDay() {
   assert(engine.day.studyDay == 3 && engine.pet.hunger == 0 && engine.day.uptimeSinceAdvanceS == 0);
 }
 
+static void testCalendarDay() {
+  WordPetEngine engine;
+  uint32_t anchor = 0;
+  constexpr uint32_t boundary = 20000 * 86400u - 4 * 3600;
+  assert(WordPetEngine::localStudyCalendarDay(0, 480) == 0);
+  assert(WordPetEngine::localStudyCalendarDay(boundary - 1, 480) == 19999);
+  assert(WordPetEngine::localStudyCalendarDay(boundary, 480) == 20000);
+  assert(WordPetEngine::localStudyCalendarDay(20000 * 86400u + 9 * 3600, -300) == 20000);
+  assert(!engine.advanceIfCalendarDayChanged(0, 480, anchor) && anchor == 0);
+  assert(!engine.advanceIfCalendarDayChanged(boundary - 1, 480, anchor) && anchor == 19999);
+  assert(engine.day.studyDay == 1);
+  engine.startDailyExpedition(1, nullptr);
+  assert(engine.advanceIfCalendarDayChanged(boundary, 480, anchor));
+  assert(anchor == 20000 && engine.day.studyDay == 2 && !engine.currentItem());
+  assert(!engine.advanceIfCalendarDayChanged(boundary + 60, 480, anchor));
+  assert(!engine.advanceIfCalendarDayChanged(boundary - 60, 480, anchor) && anchor == 20000);
+  assert(engine.advanceIfCalendarDayChanged(boundary + 3 * 86400, 480, anchor));
+  assert(anchor == 20003 && engine.day.studyDay == 3);
+}
+
 static void testWrongAndPractice() {
   WordPetEngine engine;
   engine.reset(2);
@@ -111,6 +131,21 @@ static void testWrongAndPractice() {
   assert(engine.pet.mood == 79 && engine.words[1].box == 1 && engine.words[1].lapses == 1);
   assert(engine.words[1].dueDay == engine.day.studyDay && engine.firstAnsweredToday(1));
   assert(engine.countWeakWords() == 2 && engine.countDueWords() == 1);
+  assert(engine.countUnansweredDueWords() == 0);
+  assert(engine.itemCount == 4);
+  assert(engine.currentItem()->wordIdx == 0 && engine.currentItem()->isRequeue);
+  assert(engine.earlyCorrectCounter == 0 && engine.pet.fish == 5 && engine.pet.exp == 0);
+  const auto retry = engine.submitAnswer(true);
+  assert(retry.monsterDefeated && !retry.promoted && retry.fishGained == 0 && retry.expGained == 0);
+  assert(engine.words[0].box == 5 && engine.words[0].lapses == 31 && engine.words[0].dueDay == 2);
+  assert(engine.words[0].hist == 0b01101010 && engine.earlyCorrectCounter == 0);
+  const auto* item = engine.currentItem();
+  assert(item->wordIdx == 1 && item->isRequeue && item->requeuedOnce);
+  assert(item->hp == 1 && item->maxHp == 1 && !item->isNew && !item->isDue);
+  assert(item->flashcardDone && item->firstOfDayDone);
+  assert(!engine.submitAnswer(false, true).correct);
+  assert(engine.itemCount == 4 && engine.expeditionFinished && !engine.currentItem());
+  assert(engine.words[1].box == 1 && engine.words[1].lapses == 1 && engine.words[1].hist == 0);
 
   engine.startDailyExpedition(2, nullptr);
   assert(engine.currentItem()->firstOfDayDone && !engine.currentItem()->isDue);
@@ -136,11 +171,29 @@ static void testWrongAndPractice() {
   auto secondHit = streak.submitAnswer(false);
   assert(secondHit.comboBroken && !secondHit.monsterDefeated && streak.words[0].box == 2);
   assert(streak.words[0].hist == 3 && streak.words[0].lapses == 2);
+  assert(streak.currentItem()->isRequeue && streak.itemCount == 2);
+  streak.earlyCorrectCounter = 2;
+  assert(streak.submitAnswer(true).fishGained == 0 && streak.earlyCorrectCounter == 2);
+  assert(streak.expeditionFinished);
+
+  engine.reset(WP_MAX_WORDS);
+  for (uint16_t i = 0; i < WP_MAX_WORDS; ++i) {
+    seedWord(engine, i, 1, 2);
+    engine.markFlashcardKnown(i);
+  }
+  assert(engine.startDailyExpedition(WP_MAX_WORDS, nullptr) == WP_MAX_WORDS);
+  for (uint16_t i = 0; i < WP_MAX_WORDS; ++i) {
+    assert(!engine.currentItem()->isRequeue);
+    engine.submitAnswer(false, true);
+  }
+  assert(engine.expeditionFinished && engine.itemCount == WP_MAX_WORDS);
 }
 
 static void testExpeditionSelectionAndFlashcards() {
   WordPetEngine engine;
   engine.reset(30);
+  assert(engine.cfg.newPerDay == 10);
+  engine.cfg.newPerDay = 5;
   engine.day.studyDay = 10;
   for (uint16_t i = 0; i < 17; ++i) seedWord(engine, i, 1, 9);
   seedWord(engine, 13, 2, 2, 2);
@@ -180,6 +233,34 @@ static void testExpeditionSelectionAndFlashcards() {
   assert(engine.startDailyExpedition(0, nullptr) == 0 && !engine.currentItem());
 }
 
+static void testDynamicLimitsAndFishCap() {
+  struct Selection { uint16_t overdue, reviews, newWords; };
+  for (auto row : {Selection{0, 0, 10}, {14, 14, 10}, {30, 15, 10}, {31, 16, 10},
+                   {59, 30, 10}, {60, 30, 10}, {61, 30, 5}, {90, 30, 5}, {91, 30, 0}}) {
+    WordPetEngine engine;
+    engine.reset(120);
+    engine.day.studyDay = 2;
+    for (uint16_t i = 0; i < row.overdue; ++i) {
+      seedWord(engine, i, 1, 1);
+      engine.markFlashcardKnown(i);
+    }
+    assert(engine.startDailyExpedition(120, nullptr) == row.reviews + row.newWords);
+    for (uint16_t i = 0; i < row.reviews; ++i) assert(engine.items[i].isDue);
+    for (uint16_t i = row.reviews; i < engine.itemCount; ++i) assert(engine.items[i].isNew);
+  }
+  WordPetEngine engine;
+  engine.reset(5);
+  engine.miniFishCapRemaining = 1;
+  engine.earlyCorrectCounter = 2;
+  engine.startFreePractice(5, false, nullptr);
+  assert(engine.submitAnswer(true).fishGained == 1 && engine.miniFishCapRemaining == 0);
+  for (uint8_t i = 0; i < 4; ++i) assert(engine.submitAnswer(true).fishGained == 0);
+  assert(engine.pet.fish == 6 && engine.pet.exp == 0);
+  engine.pet.fish = UINT16_MAX - 1;
+  assert(engine.grantCappedFish(5) == 1 && engine.grantCappedFish(1) == 0);
+  assert(engine.pet.fish == UINT16_MAX);
+}
+
 static void testGoldenAndLevel() {
   WordPetEngine engine;
   engine.reset(3);
@@ -209,24 +290,28 @@ static void testGoldenAndLevel() {
 
 static void testEvolution() {
   WordPetEngine engine;
-  engine.reset(160);
+  engine.reset(220);
   engine.pet.lv = 255;
   engine.pet.exp = 65535;
   assert(engine.evaluateStage() == 0);
-  for (uint16_t i = 0; i < 29; ++i) seedWord(engine, i, 3, 200);
-  assert(engine.evaluateStage() == 0 && engine.countWordsInBoxAtLeast(3) == 29);
-  seedWord(engine, 29, 2, 1);
-  engine.startDailyExpedition(160, nullptr);
+  for (uint16_t i = 0; i < 8; ++i) seedWord(engine, i, 2, 200);
+  engine.extraBox2 = 1;
+  assert(engine.evaluateStage() == 0 && engine.countWordsInBoxAtLeast(2) == 8);
+  seedWord(engine, 8, 1, 1);
+  engine.startDailyExpedition(220, nullptr);
   auto result = engine.submitAnswer(true);
   assert(result.evolved && result.prevStage == 0 && result.newStage == 1 && engine.summary.evolved);
-  for (uint16_t i = 0; i < 79; ++i) seedWord(engine, i, 4, 200);
+  for (uint16_t i = 0; i < 59; ++i) seedWord(engine, i, 4, 200);
   assert(engine.evaluateStage() == 1);
-  seedWord(engine, 79, 4, 200);
-  assert(engine.evaluateStage() == 2 && engine.countWordsInBoxAtLeast(4) == 80);
-  for (uint16_t i = 0; i < 149; ++i) seedWord(engine, i, 5, 200);
+  engine.extraBox4 = 1;
+  assert(engine.evaluateStage() == 2 && engine.countWordsInBoxAtLeast(4) == 59);
+  for (uint16_t i = 0; i < 199; ++i) seedWord(engine, i, 5, 200);
   assert(engine.evaluateStage() == 2);
-  seedWord(engine, 149, 5, 200);
-  assert(engine.evaluateStage() == 3 && engine.countWordsInBoxAtLeast(5) == 150);
+  engine.extraBox5 = 1;
+  assert(engine.evaluateStage() == 3 && engine.countWordsInBoxAtLeast(5) == 199);
+  engine.vocabCount = 0;
+  engine.extraBox2 = engine.extraBox4 = engine.extraBox5 = 0;
+  assert(engine.evaluateStage() == 3);
 }
 
 static void testCrossSlots() {
@@ -340,12 +425,14 @@ static void testSaveBatch() {
 int main() {
   testLeitnerSchedule();
   testStudyDay();
+  testCalendarDay();
   testWrongAndPractice();
   testExpeditionSelectionAndFlashcards();
+  testDynamicLimitsAndFishCap();
   testGoldenAndLevel();
   testEvolution();
   testCrossSlots();
   testMigrationAndFileRecovery();
   testSaveBatch();
-  std::puts("PASS: 9 WordPet engine and storage test groups");
+  std::puts("PASS: 11 WordPet engine and storage test groups");
 }
