@@ -261,6 +261,7 @@ public:
     wp_vocab_detail::PackHeader header{};
     const size_t size = candidate.size();
     if (!wp_vocab_detail::validatePack(wp_vocab_detail::FileReader{candidate}, size, header)) {
+      candidate.close();
       return false;
     }
     closeCustomFile();
@@ -316,7 +317,7 @@ private:
   bool mounted_ = false;
 
   bool mountLittleFS() {
-    if (!mounted_) mounted_ = LittleFS.begin(false, "/littlefs", 5, "spiffs");
+    if (!mounted_) mounted_ = LittleFS.begin(false, "/littlefs", 10, "spiffs");
     return mounted_;
   }
 #endif

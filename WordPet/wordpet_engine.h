@@ -182,7 +182,7 @@ public:
     startSession(DAILY_EXPEDITION, count);
     summary.wasGolden = day.goldenLeft > 0;
 
-    uint16_t candidates[WP_MAX_WORDS];
+    uint16_t* candidates = candidatesBuf_;
     uint16_t size = 0;
     for (uint16_t i = 0; i < vocabCount; ++i) {
       if (isDue(words[i]) && !firstAnsweredToday(i)) candidates[size++] = i;
@@ -193,7 +193,8 @@ public:
       if (isQueued(a) != isQueued(b)) return isQueued(a);
       return a < b;
     });
-    uint8_t selected[BITMAP_BYTES]{};
+    uint8_t* selected = selectedBuf_;
+    std::fill_n(selected, BITMAP_BYTES, 0);
     for (uint16_t i = 0; i < std::min<uint16_t>(15, size); ++i) {
       const uint16_t wordIdx = candidates[i];
       addItem(wordIdx, words[wordIdx].lapses >= 2 ? 2 : 1, false, true);
@@ -264,7 +265,9 @@ public:
   }
 
   void markIntroSeen() {
-    if (mode == DAILY_EXPEDITION) currentItem()->flashcardDone = true;
+    if (mode == DAILY_EXPEDITION) {
+      if (ExpeditionItem* item = currentItem()) item->flashcardDone = true;
+    }
   }
 
   void advanceFlashcard() {
@@ -392,6 +395,8 @@ public:
 private:
   uint8_t combo_ = 0;
   bool goldenClaimed_ = false;
+  uint16_t candidatesBuf_[WP_MAX_WORDS]{};
+  uint8_t selectedBuf_[BITMAP_BYTES]{};
 
   static bool hasBit(const uint8_t* bits, uint16_t index) {
     return (bits[index / 8] & (1u << (index % 8))) != 0;

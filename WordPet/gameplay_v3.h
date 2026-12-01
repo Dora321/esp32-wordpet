@@ -102,17 +102,19 @@ public:
       return true;
     }
     const std::size_t bytes = file.size();
-    if (!validSize(bytes)) return false;
+    if (!validSize(bytes)) { file.close(); return false; }
     const std::size_t offset = bytes > RECENT_CAPACITY * RECORD_BYTES
                                   ? bytes - RECENT_CAPACITY * RECORD_BYTES : 0;
-    if (offset && !file.seek(offset)) return false;
-    DayLogRing loaded;
+    if (offset && !file.seek(offset)) { file.close(); return false; }
+    std::unique_ptr<DayLogRing> loaded(new (std::nothrow) DayLogRing());
+    if (!loaded) { file.close(); return false; }
     uint8_t record[RECORD_BYTES];
     for (std::size_t i = offset; i < bytes; i += RECORD_BYTES) {
-      if (file.read(record, sizeof(record)) != sizeof(record)) return false;
-      loaded.append(decode(record));
+      if (file.read(record, sizeof(record)) != sizeof(record)) { file.close(); return false; }
+      loaded->append(decode(record));
     }
-    *this = loaded;
+    file.close();
+    *this = *loaded;
     return true;
   }
 
@@ -121,28 +123,41 @@ public:
     File source = LittleFS.open(PATH, "r");
     if (!source && LittleFS.exists(PATH)) return false;
     const std::size_t bytes = source ? source.size() : 0;
-    if (!validSize(bytes)) return false;
+    if (!validSize(bytes)) { if (source) source.close(); return false; }
     const std::size_t skip = bytes == FILE_BYTES ? RECORD_BYTES : 0;
-    if (skip && !source.seek(skip)) return false;
+    if (skip && !source.seek(skip)) { source.close(); return false; }
     File temp = LittleFS.open(TEMP_PATH, "w");
-    if (!temp) return false;
+    if (!temp) { if (source) source.close(); return false; }
     // Publish the whole update with one LittleFS rename, retaining the old file if a write fails.
-    DayLogRing updated;
+    std::unique_ptr<DayLogRing> updated(new (std::nothrow) DayLogRing());
+    if (!updated) {
+      temp.close();
+      if (source) source.close();
+      return false;
+    }
     uint8_t record[RECORD_BYTES];
     for (std::size_t i = skip; i < bytes; i += RECORD_BYTES) {
       if (source.read(record, sizeof(record)) != sizeof(record) ||
-          temp.write(record, sizeof(record)) != sizeof(record)) return false;
-      updated.append(decode(record));
+          temp.write(record, sizeof(record)) != sizeof(record)) {
+        temp.close();
+        if (source) source.close();
+        return false;
+      }
+      updated->append(decode(record));
     }
     encode(record, entry);
-    if (temp.write(record, sizeof(record)) != sizeof(record)) return false;
+    if (temp.write(record, sizeof(record)) != sizeof(record)) {
+      temp.close();
+      if (source) source.close();
+      return false;
+    }
     temp.flush();
-    if (temp.getWriteError()) return false;
+    const bool writeErr = temp.getWriteError() != 0;
     temp.close();
     if (source) source.close();
-    if (!LittleFS.rename(TEMP_PATH, PATH)) return false;
-    updated.append(entry);
-    *this = updated;
+    if (writeErr || !LittleFS.rename(TEMP_PATH, PATH)) return false;
+    updated->append(entry);
+    *this = *updated;
     return true;
   }
 #endif
@@ -371,16 +386,22 @@ private:
       if (engine.words[i].lapses) wp_gameplay_detail::insertWord(words, count, i, weaker);
     }
     if (count < MAX_HP) {
-      // Sample remaining studied words without replacement, even when most of the deck is new.
-      uint16_t candidates[WP_MAX_WORDS];
-      uint16_t candidateCount = 0;
+      // Reservoir-sample remaining studied words without replacement in O(1) stack space.
+      const uint8_t base = count;
+      const uint8_t need = MAX_HP - base;
+      uint16_t seen = 0;
       for (uint16_t i = 0; i < engine.vocabCount; ++i) {
-        if (engine.words[i].box && !engine.words[i].lapses) candidates[candidateCount++] = i;
-      }
-      while (candidateCount && count < MAX_HP) {
-        const uint16_t pick = rng ? rng() % candidateCount : 0;
-        words[count++] = candidates[pick];
-        candidates[pick] = candidates[--candidateCount];
+        if (!engine.words[i].box || engine.words[i].lapses) continue;
+        if (count < MAX_HP) {
+          words[count++] = i;
+          ++seen;
+        } else {
+          ++seen;
+          if (rng) {
+            const uint16_t pick = rng() % seen;
+            if (pick < need) words[base + pick] = i;
+          }
+        }
       }
     }
     if (count == 0) {

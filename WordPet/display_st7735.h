@@ -6,9 +6,10 @@
 // Xueersi XiaoMiao ESP32 TFT (ST7735 160x128 landscape) pins
 constexpr int PIN_TFT_SCK  = 18;
 constexpr int PIN_TFT_MOSI = 23;
-constexpr int PIN_TFT_RES  = 19;
+constexpr int PIN_TFT_RES  = 19; // Shared with SD_MISO on board; keep SD_CS HIGH!
 constexpr int PIN_TFT_CS   = 5;
 constexpr int PIN_TFT_DC   = 4;
+constexpr int PIN_SD_CS    = 22; // Deselect inserted TF card so it never drives GPIO 19
 
 constexpr int SCREEN_W = 160;
 constexpr int SCREEN_H = 128;
@@ -159,13 +160,16 @@ public:
   }
 
   void begin() {
+    // Keep inserted TF card deselected (Hi-Z on MISO/GPIO 19) before touching TFT_RES
+    pinMode(PIN_SD_CS, OUTPUT);
+    digitalWrite(PIN_SD_CS, HIGH);
+
     pinMode(PIN_TFT_CS, OUTPUT);
     pinMode(PIN_TFT_DC, OUTPUT);
     pinMode(PIN_TFT_RES, OUTPUT);
     digitalWrite(PIN_TFT_CS, HIGH);
 
     spi.begin(PIN_TFT_SCK, -1, PIN_TFT_MOSI, PIN_TFT_CS);
-    spi.beginTransaction(SPISettings(26000000, MSBFIRST, SPI_MODE0));
 
     // Hard reset
     digitalWrite(PIN_TFT_CS, LOW);
@@ -174,6 +178,7 @@ public:
     digitalWrite(PIN_TFT_RES, HIGH); delay(150);
     digitalWrite(PIN_TFT_CS, HIGH);
 
+    spi.beginTransaction(tftSpiSettings());
     writeCmd(0x01); delay(150); // SWRESET
     writeCmd(0x11); delay(120); // SLPOUT
 
@@ -217,6 +222,7 @@ public:
     writeCmd(0x13); // NORON
     delay(10);
     writeCmd(0x29); // DISPON
+    spi.endTransaction();
     delay(80);
 
     clear(Col::BLACK);
@@ -409,6 +415,7 @@ public:
   void show() {
     const uint8_t caset[] = {0x00, 0x00, 0x00, (uint8_t)(SCREEN_W - 1)};
     const uint8_t raset[] = {0x00, 0x00, 0x00, (uint8_t)(SCREEN_H - 1)};
+    spi.beginTransaction(tftSpiSettings());
     writeCmdData(0x2A, caset, 4);
     writeCmdData(0x2B, raset, 4);
 
@@ -418,10 +425,15 @@ public:
     digitalWrite(PIN_TFT_DC, HIGH);
     spi.writeBytes((const uint8_t*)fb, sizeof(fb));
     digitalWrite(PIN_TFT_CS, HIGH);
+    spi.endTransaction();
   }
 
 private:
   SPIClass spi{HSPI};
+
+  static SPISettings tftSpiSettings() {
+    return SPISettings(26000000, MSBFIRST, SPI_MODE0);
+  }
 
   static int nextTextGlyph(const char*& s, uint16_t& cp) {
     uint8_t lead = static_cast<uint8_t>(*s++);

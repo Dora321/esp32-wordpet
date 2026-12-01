@@ -416,6 +416,8 @@ private:
   char line_[LINE_BYTES];
   size_t lineLength_ = 0;
   bool lineDropped_ = false;
+  WeakWordItem weakBuf_[MAX_WEAK_WORDS]{};
+  CompanionLogItem logBuf_[MAX_DAY_LOGS]{};
 
   static void error(Print& out, const char* code) {
     out.print("{\"ok\":false,\"err\":\"");
@@ -514,11 +516,11 @@ private:
 
   void writeWeakWords(Print& out) {
     if (!hooks_.getWeakWords) return;
-    WeakWordItem words[MAX_WEAK_WORDS]{};
-    const uint8_t count = hooks_.getWeakWords(hooks_.userCtx, words, MAX_WEAK_WORDS);
+    std::memset(weakBuf_, 0, sizeof(weakBuf_));
+    const uint8_t count = hooks_.getWeakWords(hooks_.userCtx, weakBuf_, MAX_WEAK_WORDS);
     for (uint8_t i = 0; i < count && i < MAX_WEAK_WORDS; ++i) {
       if (i) out.write(',');
-      const WeakWordItem& word = words[i];
+      const WeakWordItem& word = weakBuf_[i];
       out.print("{\"en\":");
       wp_companion_detail::writeString(out, word.en, sizeof(word.en));
       out.print(",\"cnShort\":");
@@ -531,11 +533,11 @@ private:
 
   void writeLogs(Print& out) {
     if (!hooks_.getDayLogs) return;
-    CompanionLogItem logs[MAX_DAY_LOGS]{};
-    const uint16_t count = hooks_.getDayLogs(hooks_.userCtx, logs, MAX_DAY_LOGS);
+    std::memset(logBuf_, 0, sizeof(logBuf_));
+    const uint16_t count = hooks_.getDayLogs(hooks_.userCtx, logBuf_, MAX_DAY_LOGS);
     for (uint16_t i = 0; i < count && i < MAX_DAY_LOGS; ++i) {
       if (i) out.write(',');
-      const CompanionLogItem& log = logs[i];
+      const CompanionLogItem& log = logBuf_[i];
       numberField(out, "{\"studyDay\":", log.studyDay);
       numberField(out, ",\"epoch\":", log.epoch);
       numberField(out, ",\"answered\":", log.answered);
@@ -569,7 +571,10 @@ private:
 
   static bool hasFileSize(const char* path, size_t size) {
     File file = LittleFS.open(path, "r");
-    return file && file.size() == size;
+    if (!file) return false;
+    const bool ok = file.size() == size;
+    file.close();
+    return ok;
   }
 
   void cancelUpload() {
@@ -593,7 +598,7 @@ private:
       return error(out, "args");
     }
     cancelUpload();
-    if (!LittleFS.begin(false, "/littlefs", 5, "spiffs") ||
+    if (!LittleFS.begin(false, "/littlefs", 10, "spiffs") ||
         (!LittleFS.exists("/packs") && !LittleFS.mkdir("/packs"))) return error(out, "fs");
     char path[16];
     packPath(path, id, "tmp");
@@ -638,17 +643,25 @@ private:
     File input = LittleFS.open(from, "r");
     if (!input) return false;
     File output = LittleFS.open(to, "w");
-    if (!output) return false;
+    if (!output) {
+      input.close();
+      return false;
+    }
     uint8_t buffer[256];
     const size_t size = input.size();
     size_t remaining = size;
+    bool ok = true;
     while (remaining) {
       const size_t count = std::min(remaining, sizeof(buffer));
-      if (input.read(buffer, count) != count || output.write(buffer, count) != count) return false;
+      if (input.read(buffer, count) != count || output.write(buffer, count) != count) {
+        ok = false;
+        break;
+      }
       remaining -= count;
     }
+    input.close();
     output.close();
-    return hasFileSize(to, size);
+    return ok && hasFileSize(to, size);
   }
 
   void endPack(Print& out) {
@@ -750,7 +763,7 @@ private:
       return error(out, "args");
     }
     cancelUpload();
-    if (!LittleFS.begin(false, "/littlefs", 5, "spiffs") ||
+    if (!LittleFS.begin(false, "/littlefs", 10, "spiffs") ||
         (!LittleFS.exists("/state") && !LittleFS.mkdir("/state"))) return error(out, "fs");
     upload_.file = LittleFS.open("/state/restore.tmp", "w");
     if (!upload_.file) return error(out, "fs");

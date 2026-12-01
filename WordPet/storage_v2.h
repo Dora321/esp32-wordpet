@@ -129,7 +129,7 @@ public:
 class StorageV2 : public WordPetSaveBatch {
 public:
   bool begin() {
-    if (!mounted_) mounted_ = LittleFS.begin(true, "/littlefs", 5, "spiffs");
+    if (!mounted_) mounted_ = LittleFS.begin(true, "/littlefs", 10, "spiffs");
     return mounted_ && (LittleFS.exists("/state") || LittleFS.mkdir("/state"));
   }
 
@@ -139,12 +139,14 @@ public:
     const bool opened = prefs.begin("wp2", true);
     if (opened && prefs.getUChar("schema", 0) == SCHEMA) {
       SaveLocation location = NONE;
-      Snapshot snapshot{};
+      active_ = {};
       const std::size_t size = wordStateFileSize(count);
       std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
-      if (!data || !findSaved(prefs, count, packCrc, data.get(), snapshot, location)) return false;
+      const bool ok = data && findSaved(prefs, count, packCrc, data.get(), active_, location);
+      prefs.end();
+      if (!ok) return false;
       engine.reset(count);
-      applySnapshot(engine, snapshot);
+      applySnapshot(engine, active_);
       if (!deserializeWordStates(data.get(), size, count, packCrc, engine.words)) return false;
       saved(nowMs);
       return true;
@@ -164,33 +166,53 @@ public:
 
     const std::size_t size = wordStateFileSize(count);
     std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
-    if (!data) return false;
-    Snapshot active{};
+    if (!data) {
+      prefs.end();
+      return false;
+    }
+    active_ = {};
     SaveLocation location = NONE;
-    const bool recovered = findSaved(prefs, count, packCrc, data.get(), active, location);
-    if (recovered && active.generation == 0) {
+    const bool recovered = findSaved(prefs, count, packCrc, data.get(), active_, location);
+    if (recovered && active_.generation == 0) {
       // Preserve the settings for saves made with only the documented NVS blobs.
-      active.generation = 1;
-      if (!writeBlob(prefs, snapshotKey(1), active)) return false;
+      active_.generation = 1;
+      if (!writeBlob(prefs, snapshotKey(1), active_)) {
+        prefs.end();
+        return false;
+      }
     } else if (!recovered) {
-      Snapshot snapshots[2]{};
-      if (readBlob(prefs, snapshotKey(0), snapshots[0])) active = snapshots[0];
-      if (readBlob(prefs, snapshotKey(1), snapshots[1]) &&
-          newer(snapshots[1].generation, active.generation)) active = snapshots[1];
+      slots_[0] = {};
+      slots_[1] = {};
+      if (readBlob(prefs, snapshotKey(0), slots_[0])) active_ = slots_[0];
+      if (readBlob(prefs, snapshotKey(1), slots_[1]) &&
+          newer(slots_[1].generation, active_.generation)) active_ = slots_[1];
     }
 
-    if (!serializeWordStates(engine.words, count, packCrc, data.get(), size)) return false;
+    if (!serializeWordStates(engine.words, count, packCrc, data.get(), size)) {
+      prefs.end();
+      return false;
+    }
     const uint32_t wordCrc = wordDataCrc(data.get());
     if (!writeTemporary(data.get(), size) || !readFile(TEMP_PATH, count, packCrc, data.get()) ||
-        wordDataCrc(data.get()) != wordCrc) return false;
-    const uint32_t generation = active.generation + (active.generation == UINT32_MAX ? 3u : 1u);
-    const Snapshot next = makeSnapshot(engine, packCrc, wordCrc, generation);
+        wordDataCrc(data.get()) != wordCrc) {
+      prefs.end();
+      return false;
+    }
+    const uint32_t generation = active_.generation + (active_.generation == UINT32_MAX ? 3u : 1u);
+    fillSnapshot(next_, engine, packCrc, wordCrc, generation);
 
     // Stage the metadata in the alternate NVS slot. A snapshot becomes readable
     // only when a validated word-state file has its pack, count and payload CRC.
-    if (!writeBlob(prefs, snapshotKey(generation), next) || !writeSchemaBlobs(prefs, next) ||
-        !publishTemporary(location)) return false;
-    if (prefs.getUChar("schema", 0) != SCHEMA && prefs.putUChar("schema", SCHEMA) != 1) return false;
+    if (!writeBlob(prefs, snapshotKey(generation), next_) || !writeSchemaBlobs(prefs, next_) ||
+        !publishTemporary(location)) {
+      prefs.end();
+      return false;
+    }
+    if (prefs.getUChar("schema", 0) != SCHEMA && prefs.putUChar("schema", SCHEMA) != 1) {
+      prefs.end();
+      return false;
+    }
+    prefs.end();
     saved(nowMs);
     return true;
   }
@@ -218,6 +240,9 @@ private:
   };
 
   bool mounted_ = false;
+  Snapshot active_{};
+  Snapshot next_{};
+  Snapshot slots_[2]{};
 
   static const char* snapshotKey(uint32_t generation) { return generation % 2 ? "state1" : "state0"; }
 
@@ -257,9 +282,9 @@ private:
     engine.earlyCorrectCounter = snapshot.earlyCorrectCounter;
   }
 
-  static Snapshot makeSnapshot(const WordPetEngine& engine, uint32_t packCrc, uint32_t wordCrc,
-                               uint32_t generation) {
-    Snapshot snapshot{};
+  static void fillSnapshot(Snapshot& snapshot, const WordPetEngine& engine, uint32_t packCrc,
+                           uint32_t wordCrc, uint32_t generation) {
+    snapshot = {};
     snapshot.generation = generation;
     snapshot.packCrc = packCrc;
     snapshot.wordCrc = wordCrc;
@@ -272,7 +297,6 @@ private:
     std::memcpy(snapshot.queuedForQuizBits, engine.queuedForQuizBits, sizeof(snapshot.queuedForQuizBits));
     snapshot.newStudiedToday = engine.newStudiedToday;
     snapshot.earlyCorrectCounter = engine.earlyCorrectCounter;
-    return snapshot;
   }
 
   static uint32_t wordDataCrc(const uint8_t* data) {
@@ -281,16 +305,20 @@ private:
 
   static bool readFile(const char* path, uint16_t count, uint32_t packCrc, uint8_t* data) {
     File file = LittleFS.open(path, "r");
+    if (!file) return false;
     const std::size_t size = wordStateFileSize(count);
-    return file && file.size() == size && file.read(data, size) == size &&
-           validateWordStateFile(data, size, count, packCrc);
+    const bool ok = file.size() == size && file.read(data, size) == size &&
+                    validateWordStateFile(data, size, count, packCrc);
+    file.close();
+    return ok;
   }
 
-  static bool findSaved(Preferences& prefs, uint16_t count, uint32_t packCrc, uint8_t* data,
-                        Snapshot& out, SaveLocation& location) {
-    Snapshot slots[2]{};
-    const bool hasSlot[] = {readBlob(prefs, snapshotKey(0), slots[0]),
-                            readBlob(prefs, snapshotKey(1), slots[1])};
+  bool findSaved(Preferences& prefs, uint16_t count, uint32_t packCrc, uint8_t* data,
+                 Snapshot& out, SaveLocation& location) {
+    slots_[0] = {};
+    slots_[1] = {};
+    const bool hasSlot[] = {readBlob(prefs, snapshotKey(0), slots_[0]),
+                            readBlob(prefs, snapshotKey(1), slots_[1])};
     for (SaveLocation candidate : {PRIMARY, BACKUP}) {
       if (!readFile(candidate == PRIMARY ? PRIMARY_PATH : BACKUP_PATH, count, packCrc, data)) continue;
       const uint32_t wordCrc = wordDataCrc(data);
@@ -302,7 +330,7 @@ private:
         return true;
       }
       for (unsigned i = 0; i < 2; ++i) {
-        const Snapshot& snapshot = slots[i];
+        const Snapshot& snapshot = slots_[i];
         if (hasSlot[i] && snapshot.count == count && snapshot.packCrc == packCrc &&
             snapshot.wordCrc == wordCrc && newer(snapshot.generation, out.generation)) out = snapshot;
       }
@@ -337,15 +365,24 @@ private:
 
   static bool loadLegacy(WordPetEngine& engine, uint16_t count) {
     Preferences prefs;
-    if (!prefs.begin("wordpet", true) || !prefs.isKey("lv")) return false;
-    uint8_t mastery[WP_MAX_WORDS]{};
-    uint8_t wrongs[WP_MAX_WORDS]{};
-    readLegacyArray(prefs, "mast", mastery);
-    readLegacyArray(prefs, "wrg", wrongs);
-    engine.migrateFromV1(count, mastery, wrongs, prefs.getUChar("lv", 1),
+    if (!prefs.begin("wordpet", true)) return false;
+    if (!prefs.isKey("lv")) {
+      prefs.end();
+      return false;
+    }
+    std::unique_ptr<uint8_t[]> mastery(new (std::nothrow) uint8_t[WP_MAX_WORDS]());
+    std::unique_ptr<uint8_t[]> wrongs(new (std::nothrow) uint8_t[WP_MAX_WORDS]());
+    if (!mastery || !wrongs) {
+      prefs.end();
+      return false;
+    }
+    readLegacyArray(prefs, "mast", mastery.get());
+    readLegacyArray(prefs, "wrg", wrongs.get());
+    engine.migrateFromV1(count, mastery.get(), wrongs.get(), prefs.getUChar("lv", 1),
                          prefs.getUShort("exp", 0), prefs.getUChar("hun", 80),
                          prefs.getUChar("moo", 85), prefs.getUShort("coin", 5),
                          prefs.getUShort("ok", 0), prefs.getUShort("cmb", 0), prefs.getUChar("snd", 1));
+    prefs.end();
     return true;
   }
 

@@ -1,5 +1,8 @@
 #include <Arduino.h>
+#include <esp_system.h>
 #include <math.h>
+#include <memory>
+#include <new>
 #include <string.h>
 
 #include "vocab_data.h"
@@ -18,6 +21,9 @@
 #include "companion_proto.h"
 #include "wifi_portal.h"
 #include "espnow_multi.h"
+
+// Double Arduino loopTask stack from 8KB to 16KB to keep LittleFS/NVS/WiFi/WebServer headroom safe.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 
 // ---------------- Hardware Sensors (Xueersi XiaoMiao ESP32) ----------------
 constexpr int PIN_LIGHT_ADC = 36;
@@ -117,7 +123,8 @@ static uint32_t    lastBubbleMs  = 0;
 static uint32_t    lastUptimeTickMs = 0;
 static char        speechText[48] = "出发每日远征吧!";
 static uint32_t    speechUntil    = 0;
-static bool        screensaverLowFreq = false;
+static bool        gp3Dirty       = false;
+static uint32_t    saveRetryAfterMs = 0;
 static uint32_t    syncBootMillis = 0;
 
 // Visiting friend kitty overlay on Home
@@ -187,10 +194,27 @@ void setPetAnim(PetMoodAnim a, uint32_t durMs) {
 }
 
 void flushAllSaves(uint32_t now, bool force) {
-  if (force || storage.shouldFlush(now, false)) {
-    gp3.recordSeen(currentEpoch(now));
-    storage.flush(engine, vocab.packCrc, now, force);
-    gp3.flush();
+  if (!force && saveRetryAfterMs && static_cast<int32_t>(now - saveRetryAfterMs) < 0) return;
+  const bool needStorage = force || storage.shouldFlush(now, false);
+  const bool needGp3 = force || (gp3Dirty && needStorage);
+  if (!needStorage && !needGp3) return;
+  gp3.recordSeen(currentEpoch(now));
+  if (needStorage) {
+    if (!storage.flush(engine, vocab.packCrc, now, force)) {
+      saveRetryAfterMs = now + 15000;
+      Serial.println("[WordPet] WARN: storage.flush failed, backing off 15s");
+      return;
+    }
+    saveRetryAfterMs = 0;
+  }
+  if (needGp3) {
+    if (gp3.flush()) gp3Dirty = false;
+  }
+}
+
+void flushDirtySaves(uint32_t now) {
+  if (storage.dirtyCount > 0 || gp3Dirty) {
+    flushAllSaves(now, true);
   }
 }
 
@@ -446,6 +470,7 @@ void hookOnSyncTime(void*, uint32_t epoch, int16_t tzMin) {
   syncBootMillis = now;
   gp3.shouldEnterBox(engine, epoch);
   gp3.recordSeen(epoch);
+  gp3Dirty = true;
   FestivalInfo fest = detectFestival(epoch, tzMin);
   if (fest.festival != FEST_NONE) {
     setSpeech(fest.title, 4500);
@@ -498,14 +523,17 @@ bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
   const uint32_t now = millis();
   sfx.enabled = (engine.cfg.sound != 0);
   syncBootMillis = now;
+  gp3Dirty = true;
   flushAllSaves(now, true);
-  // Rewrite day log file from restored ring entries
+  // Rewrite day log file from restored ring entries (heap-allocated temp avoids stack spikes)
   if (LittleFS.exists("/log/days.bin")) LittleFS.remove("/log/days.bin");
-  DayLogRing copyLogs = dayLog;
-  dayLog = {};
-  DayLogEntry e{};
-  for (size_t i = 0; i < copyLogs.size(); ++i) {
-    if (copyLogs.get(i, e)) dayLog.appendToFile(e);
+  std::unique_ptr<DayLogRing> copyLogs(new (std::nothrow) DayLogRing(dayLog));
+  if (copyLogs) {
+    dayLog = {};
+    DayLogEntry e{};
+    for (size_t i = 0; i < copyLogs->size(); ++i) {
+      if (copyLogs->get(i, e)) dayLog.appendToFile(e);
+    }
   }
   sfx.playChest();
   setSpeech("存档已还原喵!", 3500);
@@ -1329,15 +1357,25 @@ void renderEvolve(uint32_t now) {
 // ---------------- Logic Handlers ----------------
 void enterScreensaver(uint32_t now) {
   curScreen = SCR_SCREENSAVER;
-  if (!screensaverLowFreq) { setCpuFrequencyMhz(80); screensaverLowFreq = true; }
   juice.drawScreensaver(disp, engine.pet.stage, now);
   disp.show();
 }
 
 void exitScreensaver() {
-  if (screensaverLowFreq) { setCpuFrequencyMhz(240); screensaverLowFreq = false; }
   curScreen = SCR_HOME;
   sfx.playMove();
+}
+
+// Unified selector supporting both 1-press cross layout and fallback list layout.
+int8_t pollQuizSlot(uint32_t now, bool& outWobble) {
+  outWobble = false;
+  if (!qv.fallbackList) {
+    return input.pollCrossSubmit(now, outWobble);
+  }
+  if (input.justPressed(BTN_UP))   { qv.listCursor = (qv.listCursor + 3) % 4; sfx.playMove(); }
+  if (input.justPressed(BTN_DOWN)) { qv.listCursor = (qv.listCursor + 1) % 4; sfx.playMove(); }
+  if (input.justPressed(BTN_A))    return static_cast<int8_t>(qv.listCursor);
+  return -1;
 }
 
 void handleHome(uint32_t now) {
@@ -1380,7 +1418,7 @@ void handleHome(uint32_t now) {
 
 void handleNewIntro(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack(); engine.cancelExpedition(); flushAllSaves(now, true); curScreen = SCR_HOME; return;
+    sfx.playBack(); engine.cancelExpedition(); flushDirtySaves(now); curScreen = SCR_HOME; return;
   }
   if (input.justPressed(BTN_A)) {
     sfx.playSelect(); engine.markIntroSeen(); prepareCurrentQuestion(now);
@@ -1395,6 +1433,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
 
   if (!isDontKnow && now > qv.questionShownAt) {
     gp3.recordAnswerTime(min<uint32_t>(15000, now - qv.questionShownAt));
+    gp3Dirty = true;
   }
 
   bool correct = (!isDontKnow) && (slot == qv.correctSlot);
@@ -1413,7 +1452,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     qv.monsterHurt = true;
     if (qv.shownHp > 0) qv.shownHp--;
     qv.monsterTamed = out.monsterDefeated;
-    if (out.monsterDefeated) gp3.markMonsterTamed(qv.wordIdx);
+    if (out.monsterDefeated && gp3.markMonsterTamed(qv.wordIdx)) gp3Dirty = true;
 
     engine.pet.hunger = min<int>(100, engine.pet.hunger + (out.monsterDefeated ? 8 : 3));
     engine.pet.mood   = min<int>(100, engine.pet.mood + 4);
@@ -1471,14 +1510,14 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
 
 void handleQuiz(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack(); engine.cancelExpedition(); flushAllSaves(now, true); curScreen = SCR_HOME; return;
+    sfx.playBack(); engine.cancelExpedition(); flushDirtySaves(now); curScreen = SCR_HOME; return;
   }
   if (qv.answered) {
     uint32_t waitMs = qv.wasCorrect ? 650 : 1250;
     if ((now - qv.answeredAt >= waitMs) || input.justPressed(BTN_A)) {
       if (engine.expeditionFinished) {
         sfx.playChest();
-        flushAllSaves(now, true);
+        flushDirtySaves(now);
         curScreen = SCR_SUMMARY;
       } else {
         prepareCurrentQuestion(now);
@@ -1506,7 +1545,7 @@ void handleRescue(uint32_t now) {
       if (!rescue.active) {
         setPetAnim(ANIM_HAPPY, 3000);
         setSpeech("小喵跳出纸箱啦!", 3500);
-        flushAllSaves(now, true);
+        flushDirtySaves(now);
         curScreen = SCR_HOME;
       } else {
         buildCrossQuestionForWord(rescue.words[rescue.step], Q_EN_TO_CN, wpRng, now);
@@ -1515,7 +1554,7 @@ void handleRescue(uint32_t now) {
     return;
   }
   bool wobble = false;
-  int8_t dir = input.pollCrossSubmit(now, wobble);
+  int8_t dir = pollQuizSlot(now, wobble);
   if (wobble) { juice.triggerWobble(now); sfx.playWobble(); return; }
   if (dir >= 0 && dir < 4) {
     qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
@@ -1528,7 +1567,7 @@ void handleRescue(uint32_t now) {
 
 void handleBoss(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack(); gp3.exitBoss(engine, boss); flushAllSaves(now, true); curScreen = SCR_HOME; return;
+    sfx.playBack(); gp3.exitBoss(engine, boss); flushDirtySaves(now); curScreen = SCR_HOME; return;
   }
 
   // Live 50ms light-sensor dodge polling during Boss charge!
@@ -1541,7 +1580,7 @@ void handleBoss(uint32_t now) {
   if (boss.phase == BossPhase::BOSS_LOST) {
     sfx.playWrong();
     setSpeech("魔王太强了,再来!", 3000);
-    flushAllSaves(now, true);
+    flushDirtySaves(now);
     curScreen = SCR_HOME;
     return;
   }
@@ -1555,7 +1594,9 @@ void handleBoss(uint32_t now) {
         else setSpeech("魔王练手通关!", 3000);
         sfx.playChest();
         setPetAnim(ANIM_HAPPY, 3000);
-        flushAllSaves(now, true);
+        gp3Dirty = true;
+        storage.markDirty();
+        flushDirtySaves(now);
         curScreen = SCR_HOME;
       } else {
         buildCrossQuestionForWord(boss.currentWord(), (boss.bossHp <= 2) ? Q_FILL_BLANK : Q_EN_TO_CN, wpRng, now);
@@ -1565,7 +1606,7 @@ void handleBoss(uint32_t now) {
   }
 
   bool wobble = false;
-  int8_t dir = input.pollCrossSubmit(now, wobble);
+  int8_t dir = pollQuizSlot(now, wobble);
   if (wobble) { juice.triggerWobble(now); sfx.playWobble(); return; }
   if (dir >= 0 && dir < 4) {
     qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
@@ -1579,6 +1620,7 @@ void handleBoss(uint32_t now) {
       sfx.playWrong();
     }
     gp3.submitBossAnswer(engine, boss, qv.wasCorrect, now);
+    gp3Dirty = true;
     storage.markDirty();
   }
 }
@@ -1650,7 +1692,7 @@ void handleSyllable(uint32_t now) {
 }
 
 void handleShop(uint32_t now) {
-  if (input.justPressed(BTN_B)) { sfx.playBack(); flushAllSaves(now, true); curScreen = SCR_HOME; return; }
+  if (input.justPressed(BTN_B)) { sfx.playBack(); flushDirtySaves(now); curScreen = SCR_HOME; return; }
   if (input.justPressed(BTN_LEFT) || input.justPressed(BTN_RIGHT)) { shopTab = 1 - shopTab; shopIdx = 0; sfx.playMove(); return; }
   if (input.justPressed(BTN_UP))   { shopIdx = (shopIdx + 3) % 4; sfx.playMove(); }
   if (input.justPressed(BTN_DOWN)) { shopIdx = (shopIdx + 1) % 4; sfx.playMove(); }
@@ -1678,8 +1720,9 @@ void handleShop(uint32_t now) {
       if (gp3.buyOrToggleDeco(engine, static_cast<uint8_t>(shopIdx), bought)) {
         if (bought) { sfx.playChest(); setSpeech("新家具摆好啦!", 2500); }
         else { sfx.playSelect(); setSpeech("已切换摆放!", 1800); }
+        gp3Dirty = true;
         storage.markDirty();
-        flushAllSaves(now, true);
+        flushDirtySaves(now);
       } else {
         sfx.playWrong(); setSpeech("鱼干不足!", 2000);
       }
@@ -1688,7 +1731,7 @@ void handleShop(uint32_t now) {
 }
 
 void handleStats(uint32_t now) {
-  if (input.justPressed(BTN_B)) { sfx.playBack(); flushAllSaves(now, true); curScreen = SCR_HOME; return; }
+  if (input.justPressed(BTN_B)) { sfx.playBack(); flushDirtySaves(now); curScreen = SCR_HOME; return; }
   if (input.justPressed(BTN_LEFT))  { statsPage = (statsPage + 2) % 3; sfx.playMove(); return; }
   if (input.justPressed(BTN_RIGHT)) { statsPage = (statsPage + 1) % 3; sfx.playMove(); return; }
 
@@ -1709,7 +1752,7 @@ void handleStats(uint32_t now) {
       sfx.enabled = (engine.cfg.sound != 0);
       if (sfx.enabled) sfx.playSelect();
       storage.markDirty();
-      flushAllSaves(now, true);
+      flushDirtySaves(now);
     } else {
       sfx.playSelect();
       if (menuIdx == 1) beginBossBattle(now);
@@ -1726,6 +1769,7 @@ void handleStats(uint32_t now) {
   if (menuIdx == MENU_CNT - 1 && input.isDown(BTN_A) && input.heldMs(BTN_A, now) >= 1500) {
     engine.reset(vocab.wordCount);
     gp3.save = {};
+    gp3Dirty = true;
     sfx.enabled = true;
     flushAllSaves(now, true);
     sfx.playBack();
@@ -1739,7 +1783,7 @@ void handleWifi(uint32_t now) {
   if (input.justPressed(BTN_B)) {
     wifiPortal.stop();
     sfx.playBack();
-    flushAllSaves(now, true);
+    flushDirtySaves(now);
     curScreen = SCR_HOME;
   }
 }
@@ -1775,7 +1819,7 @@ void handleMulti(uint32_t now) {
   if (input.justPressed(BTN_B)) {
     multi.stop();
     sfx.playBack();
-    flushAllSaves(now, true);
+    flushDirtySaves(now);
     curScreen = SCR_HOME;
     return;
   }
@@ -1798,7 +1842,7 @@ void handleMulti(uint32_t now) {
       return;
     }
     bool wobble = false;
-    int8_t dir = input.pollCrossSubmit(now, wobble);
+    int8_t dir = pollQuizSlot(now, wobble);
     if (dir >= 0 && dir < 4 && !ms.roundLocked) {
       qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
       if (dir == qv.correctSlot) {
@@ -1824,7 +1868,7 @@ void handleMulti(uint32_t now) {
 
 void handleCard(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack(); engine.cancelExpedition(); flushAllSaves(now, true); curScreen = SCR_HOME; return;
+    sfx.playBack(); engine.cancelExpedition(); flushDirtySaves(now); curScreen = SCR_HOME; return;
   }
   const ExpeditionItem* item = engine.currentItem();
   if (!item) { curScreen = SCR_HOME; return; }
@@ -1928,7 +1972,10 @@ void setup() {
   while (millis() - t0 < 950) { sfx.update(); delay(10); }
   lastUptimeTickMs = millis();
 
-  Serial.printf("[WordPet v3.0] Ready! Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+  Serial.printf("[WordPet v3.0] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+                static_cast<int>(esp_reset_reason()),
+                static_cast<unsigned>(ESP.getFreeHeap()),
+                static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
                 engine.day.studyDay, engine.pet.stage, engine.pet.branch, engine.pet.fish,
                 vocab.packName, vocab.wordCount, CN_FONT_COUNT);
   while (Serial.available()) Serial.read(); // flush any USB reset glitch bytes
@@ -1954,7 +2001,12 @@ void loop() {
 
   if (now - lastUptimeTickMs >= 60000) {
     lastUptimeTickMs += 60000;
-    if (engine.tickUptime(60)) flushAllSaves(now, true);
+    if (engine.tickUptime(60)) {
+      if ((curScreen == SCR_NEW_INTRO || curScreen == SCR_QUIZ || curScreen == SCR_CARD) && !engine.currentItem()) {
+        curScreen = SCR_HOME;
+      }
+      flushAllSaves(now, true);
+    }
   }
   flushAllSaves(now, false);
 
