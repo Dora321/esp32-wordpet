@@ -247,13 +247,14 @@ int main(int argc, char** argv) {
   }
   assert(!provider.loadFromBuffer(nullptr, small.size(), 2));
   assert(!provider.loadFromBuffer(small.data(), small.size(), 0));
-  assert(!provider.loadFromBuffer(small.data(), small.size(), 4));
+  assert(!provider.loadFromBuffer(small.data(), small.size(), 11));
   for (size_t len = 0; len < small.size(); ++len) {
     assert(!provider.loadFromBuffer(small.data(), len, 2));
   }
   assert(provider.activeCustom && provider.activePackId == 1 && provider.wordCount == 4);
   assert(provider.packCrc == smallCrc && provider.getWord(3, word));
   assert(std::strcmp(word.en, "word0003") == 0);
+  assert(provider.loadFromBuffer(small.data(), small.size(), 10) && provider.activePackId == 10);
   assert(checkBuiltIn(provider) == builtInCrc);
   std::printf("C++17 WPK1: all 600 built-in words, 4- and 1,000-word packs, and %d malformed "
               "fixtures verified.\n", argc - 1);

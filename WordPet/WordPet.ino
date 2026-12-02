@@ -221,7 +221,7 @@ static uint8_t postBoxContinue = POST_BOX_NONE;
 static bool boxPlaying = false;
 static uint32_t boxStartMs = 0;
 static wp_rewards::BoxResult boxResult;
-static wp_growth::ShelfStats shelf[4];
+static wp_growth::ShelfStats shelf[TOTAL_PACK_SLOTS];
 static uint32_t roundStartGp = 0, summaryStartMs = 0, questToastUntil = 0;
 static uint16_t roundNewShiny = 0, roundNewLegendary = 0;
 static bool perfectToast = false;
@@ -277,15 +277,7 @@ uint32_t currentEpoch(uint32_t nowMs) {
 int16_t currentTimezone() { return engine.day.tzMin; }
 
 void updateSlotStats(uint8_t slot, uint16_t count) {
-  const auto& stats = shelf[slot];
-  v35Dirty |= gp3.v35.slotBox2[slot] != stats.box2 || gp3.v35.slotBox4[slot] != stats.box4 ||
-              gp3.v35.slotBox5[slot] != stats.box5;
-  gp3.v35.slotBox2[slot] = stats.box2;
-  gp3.v35.slotBox4[slot] = stats.box4;
-  gp3.v35.slotBox5[slot] = stats.box5;
-  const uint16_t oldStars = g35.starBits;
-  wp_growth::updateStars(g35, slot, stats.stars(count));
-  g35Dirty |= g35.starBits != oldStars;
+  wp_storage_detail::syncLegacyShelfStats(gp3.v35, g35, slot, shelf[slot], count, v35Dirty, g35Dirty);
 }
 
 void updateActiveSlotBoxes() {
@@ -313,7 +305,7 @@ void loadShelfEvolution(bool existing = true, bool preserveStars = false) {
   other.useBuiltIn();
   const uint16_t savedStars = g35.starBits;
   const GameplaySaveV35 savedV35 = gp3.v35;
-  for (uint8_t slot = 0; slot < 4; ++slot) {
+  for (uint8_t slot = 0; slot < TOTAL_PACK_SLOTS; ++slot) {
     if (slot == vocab.activePackId) {
       updateActiveSlotBoxes();
       continue;
@@ -946,14 +938,18 @@ bool switchActivePack(uint8_t packId, uint32_t now, bool replacingPack) {
 }
 
 bool cycleInstalledPack(uint32_t now) {
-  for (uint8_t step = 1; step <= 4; ++step) {
-    uint8_t cand = (vocab.activePackId + step) % 4;
-    if (cand == vocab.activePackId) return false;
+  for (uint8_t step = 1; step < TOTAL_PACK_SLOTS; ++step) {
+    const uint8_t cand = (vocab.activePackId + step) % TOTAL_PACK_SLOTS;
     if (cand == 0 || vocab.hasCustomPack(cand)) {
       return switchActivePack(cand, now, false);
     }
   }
   return false;
+}
+
+uint8_t shelfStars(uint8_t slot, uint16_t count) {
+  return wp_storage_detail::legacyShelfSlot(slot)
+      ? (g35.starBits >> (slot * 3)) & 7 : shelf[slot].stars(count);
 }
 
 void hookGetSnapshot(void*, CompanionSnapshot& out) {
@@ -976,14 +972,33 @@ void hookGetSnapshot(void*, CompanionSnapshot& out) {
   out.hunger = engine.pet.hunger;
   out.mood = engine.pet.mood;
   out.activePack = vocab.activePackId;
-  out.packMask = 1;
-  for (uint8_t slot = 1; slot <= 3; ++slot) {
-    if (vocab.hasCustomPack(slot)) out.packMask |= 1u << slot;
+  out.newPerDay = engine.cfg.newPerDay;
+  for (uint8_t id = 0; id < TOTAL_PACK_SLOTS; ++id) {
+    auto& slot = out.slots[id];
+    if (id == vocab.activePackId) {
+      wp_vocab_detail::copyBuiltInString(slot.name, vocab.packName);
+      slot.wordCount = vocab.wordCount;
+    } else if (!id) {
+      wp_vocab_detail::copyBuiltInString(slot.name, "内置600词");
+      slot.wordCount = VOCAB_COUNT;
+    } else {
+      wp_vocab_detail::PackHeader header{};
+      if (!vocab.customPackHeader(id, header)) continue;
+      wp_vocab_detail::copyBuiltInString(slot.name, header.name);
+      slot.wordCount = header.count;
+    }
+    out.packSlotMask |= 1u << id;
+    if (wp_storage_detail::legacyShelfSlot(id)) out.packMask |= 1u << id;
+    slot.stars = shelfStars(id, slot.wordCount);
   }
   out.decoOwned = gp3.save.decoOwned;
   out.decoEquipped = gp3.save.decoEquipped;
   out.bossWins = gp3.save.bossWins;
-  for (uint16_t i = 0; i < vocab.wordCount; ++i) out.boxCounts[engine.words[i].box & 7]++;
+  for (uint16_t i = 0; i < vocab.wordCount; ++i) {
+    const auto& word = engine.words[i];
+    ++out.boxCounts[word.box];
+    out.firstRoundSeen += word.box || word.lapses;
+  }
   strncpy(out.packName, vocab.packName, sizeof(out.packName) - 1);
   out.tempC = sensorTempC;
   out.lightAdc = sensorLight;
@@ -1095,7 +1110,7 @@ bool hookOnPackReady(void*, uint8_t packId, const char*) {
 }
 
 bool hookOnDeletePack(void*, uint8_t packId) {
-  if (storageReadOnly || packId == 0 || packId > 3) return false;
+  if (storageReadOnly || !wp_vocab_detail::customId(packId)) return false;
   const uint32_t now = millis();
   if (engine.cfg.activePack == packId && !switchActivePack(0, now, false)) return false;
   if (!vocab.deleteCustomPack(packId)) return false;
@@ -1634,7 +1649,7 @@ void drawOwnPet(int x, int baseY, uint8_t stage, PetMoodAnim anim, uint32_t now)
 }
 
 const char* slotStar(uint8_t slot) {
-  const uint8_t bits = (g35.starBits >> (slot * 3)) & 7;
+  const uint8_t bits = shelfStars(slot, vocab.wordCount);
   return bits & 4 ? "金" : bits & 2 ? "银" : bits & 1 ? "铜" : "-";
 }
 
@@ -1682,7 +1697,7 @@ void drawNextGoal() {
       progress = growthPercent(g35.gp, stage, 0);
     } else {
       const auto& slot = shelf[vocab.activePackId];
-      const uint8_t stars = (g35.starBits >> (vocab.activePackId * 3)) & 7;
+      const uint8_t stars = shelfStars(vocab.activePackId, engine.vocabCount);
       const int percent = !engine.vocabCount ? 0 : stars & 2 ? slot.rare * 100 / engine.vocabCount : silverProgress();
       snprintf(goal, sizeof(goal), "闪光%u %s星%d%%", slot.rare, stars & 2 ? "金" : "银", percent);
       progress = min(100, percent * 100 / (stars & 2 ? 90 : 60));
@@ -3917,7 +3932,7 @@ void setup() {
   LoadStatus loadStatus = resetUnfinished ? LOAD_CORRUPT : loadBootPack(savedPack);
   if (loadStatus == LOAD_CORRUPT && !resetUnfinished) {
     const uint8_t previousPack = storage.savedActivePack(true);
-    if (previousPack <= 3 && previousPack != savedPack) loadStatus = loadBootPack(previousPack);
+    if (previousPack <= MAX_CUSTOM_PACKS && previousPack != savedPack) loadStatus = loadBootPack(previousPack);
   }
   if (loadStatus == LOAD_OOM || loadStatus == LOAD_CORRUPT) {
     storageReadOnly = true;

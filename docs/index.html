@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f1e8">
-  <title>词宠伴侣 · WordPet</title>
+  <title>WordPet Studio ｜ 词宠伴侣中心</title>
   <style>
     :root {
       color-scheme: light;
@@ -135,6 +135,33 @@
     .help h3 { margin-bottom: 6px; }
     .help p:last-child { margin-bottom: 0; }
     .foot { justify-content: space-between; color: var(--muted); gap: 14px; border-top: 1px solid var(--line); margin-top: 28px; min-height: 57px; font-size: 12px; }
+    .install-steps { display: grid; gap: 12px; margin: 0; padding-left: 24px; }
+    .install-steps span { display: block; color: var(--muted); }
+    .planner { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); margin: 14px 0; }
+    .planner label { display: grid; gap: 4px; }
+    .plan-result { min-height: 1.65em; color: var(--green); font-weight: 650; }
+    .plan-warning { margin-top: 8px; padding: 7px 10px; background: #f7edcc; color: #59430e; }
+    .install-controls, .report-actions, .series-install { margin-block: 14px 8px; }
+    .report-actions input { width: min(170px, 100%); }
+    .series-install p { flex-basis: 100%; }
+    .slot-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 6px; padding: 0; list-style: none; }
+    .slot-list button { width: 100%; height: 100%; text-align: left; overflow-wrap: anywhere; }
+    .slot-list button[data-active="true"] { background: var(--soft); border-color: var(--green); opacity: 1; }
+    .slot-list small { display: block; color: var(--muted); }
+    #printSheet { display: none; }
+    @page { size: A4 portrait; margin: 12mm; }
+    @media print {
+      body.printing { background: white; color: black; }
+      body.printing > :not(#printSheet) { display: none !important; }
+      body.printing #printSheet { display: block; font-size: 10pt; }
+      .print-heading { margin-bottom: 4mm; }
+      .print-heading h2 { font-size: 18pt; }
+      .fold-row { display: grid; grid-template-columns: 1fr 1fr; break-inside: avoid; border: 1px solid #999; border-bottom: 0; }
+      .fold-row:last-child { border-bottom: 1px solid #999; }
+      .fold-row > * { margin: 0; padding: 2mm 4mm; overflow-wrap: anywhere; }
+      .fold-row > :last-child { border-left: 1px dashed #555; }
+      .fold-row small { margin-left: 2mm; font-size: 8pt; }
+    }
     @media (max-width: 760px) {
       .grid { grid-template-columns: minmax(0, 1fr); }
       .foot { margin-top: 22px; }
@@ -145,7 +172,7 @@
       .connection { gap: 7px; }
       .connection button { padding-inline: 8px; font-size: 13px; }
       .hero { padding-block: 28px 17px; }
-      .tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; margin-bottom: 15px; }
+      .tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 15px; }
       .tab { font-size: 14px; }
       .card { padding: 16px; }
       .pet-header { grid-template-columns: 118px minmax(0, 1fr); gap: 12px; }
@@ -168,17 +195,77 @@
   </header>
   <main class="wrap">
     <div class="hero">
-      <h1>词宠伴侣</h1>
+      <h1>WordPet Studio</h1>
       <p id="connectionHelp">连接掌机，查看学习记录、同步时间或导入自定义词库。</p>
     </div>
-    <nav class="tabs" role="tablist" aria-label="伴侣页面">
-      <button class="tab" id="tab-overview" role="tab" aria-selected="true" aria-controls="overview">总览与对时</button>
-      <button class="tab" id="tab-weak" role="tab" aria-selected="false" aria-controls="weak" tabindex="-1">薄弱词</button>
-      <button class="tab" id="tab-packs" role="tab" aria-selected="false" aria-controls="packs" tabindex="-1">自定义词库</button>
-      <button class="tab" id="tab-firmware" role="tab" aria-selected="false" aria-controls="firmware" tabindex="-1">关于与升级</button>
+    <nav class="tabs" role="tablist" aria-label="工作区">
+      <button class="tab" id="tab-packs" role="tab" aria-selected="true" aria-controls="packs">选书与装机</button>
+      <button class="tab" id="tab-overview" role="tab" aria-selected="false" aria-controls="overview" tabindex="-1">家长学习周报与打印卡</button>
+      <button class="tab" id="tab-archive" role="tab" aria-selected="false" aria-controls="archive" tabindex="-1">成长档案、备份与自制词书</button>
     </nav>
     <p id="notice" class="notice" role="status" hidden></p>
-    <section class="grid" id="overview" role="tabpanel" aria-labelledby="tab-overview">
+    <section class="grid" id="packs" role="tabpanel" aria-labelledby="tab-packs">
+      <article class="card">
+        <div class="heading"><h2>手机装书</h2></div>
+        <ol class="install-steps">
+          <li><strong>联网选书</strong><span>在下方书架点「下载 .wpk 到手机」，保存到文件或下载目录。</span></li>
+          <li><strong>连接掌机热点</strong><span>在掌机开启家长模式，加入 WordPet-XXXX，输入屏幕显示的 8 位密码。手机提示该网络无互联网时，保持连接。</span></li>
+          <li><strong>上传到词书槽</strong><span>用浏览器打开 <a href="http://192.168.4.1">192.168.4.1</a>，选择槽位，再上传刚才保存的词书。</span></li>
+        </ol>
+      </article>
+      <article class="card">
+        <div class="heading"><h2>备考计划计算器</h2></div>
+        <p class="muted">按每天学习、考试当天留空估算首轮覆盖。</p>
+        <div class="planner">
+          <label>备考系列<select id="planSeries"><option value="">加载目录中</option></select></label>
+          <label>考试日期<input type="date" id="examDate"></label>
+        </div>
+        <p id="planResult" class="plan-result" aria-live="polite"></p>
+        <p id="planWarning" class="plan-warning" hidden>时间偏紧，建议优先冲刺高频核心册或调整节奏。</p>
+      </article>
+      <article class="card full" id="installCard">
+        <div class="heading"><h2>掌机词书槽</h2><span id="activePack" class="muted">等待连接</span></div>
+        <p class="muted">电脑使用 Chrome 或 Edge，通过 USB-C 数据线连接掌机，可直接安装在线词书。</p>
+        <ul class="slot-list" id="deviceSlots" aria-label="掌机词书槽"></ul>
+        <div class="actions install-controls">
+          <label for="targetSlot">单册安装目标</label>
+          <select id="targetSlot" aria-label="词库槽位"></select>
+          <button type="button" data-device id="uploadWpkBtn" disabled>导入本地 .wpk</button>
+          <input id="wpkFile" type="file" accept=".wpk" hidden>
+          <button data-device id="deletePack" class="danger" disabled>删除所选词书</button>
+        </div>
+        <p class="muted" id="slotHint"></p>
+        <progress id="uploadProgress" aria-label="词库上传进度" max="1" value="0"></progress>
+        <p id="uploadDetail" class="muted" aria-live="polite"></p>
+      </article>
+      <article class="card full" id="shelfCard">
+        <div class="heading">
+          <div>
+            <h2>词书书架 ｜ 真题分级词库</h2>
+            <p class="muted" id="shelfSummary">加载书架目录中…</p>
+          </div>
+        </div>
+        <div class="pills" id="shelfFilters"></div>
+        <div class="actions series-install">
+          <label for="batchSeries">整套安装</label>
+          <select id="batchSeries"><option value="">选择系列</option></select>
+          <button data-device id="uploadSeries" disabled>一键整套顺序装入</button>
+          <p class="muted" id="batchHint">连接掌机后，可将整套词书按册序装入空槽。</p>
+        </div>
+        <div class="shelf" id="shelfGrid"></div>
+      </article>
+    </section>
+    <section class="grid" id="overview" role="tabpanel" aria-labelledby="tab-overview" hidden>
+      <article class="card full">
+        <div class="heading"><h2>家长学习周报与打印卡</h2></div>
+        <p class="muted">连接掌机后，可以保存适合分享的周报长图，或打印对折自测的错题卡。周报按最近七个学习日汇总回合记录，并保留掌机累计数据。</p>
+        <div class="actions report-actions">
+          <label for="petNickname">周报宠物昵称</label>
+          <input id="petNickname" maxlength="16" placeholder="小喵">
+          <button data-device id="exportWeekly" class="primary" disabled>生成家长周报长图 (.png)</button>
+          <button data-device id="printCards" disabled>打印 A4 错题记忆卡</button>
+        </div>
+      </article>
       <article class="card">
         <div class="heading">
           <h2>宠物小屋</h2>
@@ -219,6 +306,23 @@
         <h3 class="subsection">离线学习日记录</h3>
         <div id="activityOffline" class="activity-offline muted"></div>
       </article>
+      <article class="card full">
+        <div class="heading"><h2>薄弱词 TOP 16</h2><button data-device id="export" disabled>导出学习报告 CSV</button></div>
+        <div class="actions">
+          <button data-device id="exportAnki" class="primary" disabled>导出 Anki 错题本 (.tsv)</button>
+          <label class="filter"><input type="checkbox" id="ankiLapses" checked> 仅错词（至少错 1 次）</label>
+          <label class="filter"><input type="checkbox" id="ankiLowBox"> 低盒词（最多 2 盒）</label>
+        </div>
+        <p class="muted">导入 Anki 时使用 Tab 分隔，四列对应正面、背面、词盒/错次、标签。勾选多项时须同时符合。</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th scope="col">单词</th><th scope="col">释义</th><th scope="col">词盒</th><th scope="col">错题次数</th></tr></thead>
+            <tbody id="weakRows"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+    <section class="grid" id="archive" role="tabpanel" aria-labelledby="tab-archive" hidden>
       <article class="card full" id="growthProfile" hidden>
         <div class="heading"><h2>成长与收藏档案</h2><span class="metric muted" id="profileTitle"></span></div>
         <label for="gpProgress" id="gpLabel"></label>
@@ -237,50 +341,14 @@
         <ul class="profile-grid" id="profileBadges"></ul>
       </article>
       <article class="card full">
-        <div class="heading"><h2>当前词书与宠物档案备份 (.wpb)</h2><span class="muted" id="backupStatus" role="status"></span></div>
-        <p class="muted">需先切回备份时使用的同一本词书再还原。支持 WPB1、WPB2、WPB3。</p>
+        <div class="heading"><h2>可恢复的掌机存档 (.wpb)</h2><span class="muted" id="backupStatus" role="status"></span></div>
+        <p class="muted">每份 .wpb 保存当前词书的进度和宠物档案。换机或升级前，请逐本切换并备份，自定义词书请同时保留原 .wpk 文件。恢复时先装入并切回同一本词书。PNG、打印卡和 CSV 用于查看和分享学习记录。</p>
         <div class="actions">
           <button data-device id="backupBtn" class="primary" disabled>一键备份存档 (.wpb)</button>
           <button data-device id="restoreBtn" disabled>从 .wpb 文件还原</button>
           <input id="restoreFile" type="file" accept=".wpb" hidden>
         </div>
         <progress id="backupProgress" aria-label="存档传输进度" max="1" value="0" style="margin-top:10px"></progress>
-      </article>
-    </section>
-    <section id="weak" role="tabpanel" aria-labelledby="tab-weak" hidden>
-      <article class="card">
-        <div class="heading"><h2>薄弱词 TOP 16</h2><button data-device id="export" disabled>导出学习报告 CSV</button></div>
-        <div class="actions">
-          <button data-device id="exportAnki" class="primary" disabled>导出 Anki 错题本 (.tsv)</button>
-          <label class="filter"><input type="checkbox" id="ankiLapses" checked> 仅错词（错 ≥ 1）</label>
-          <label class="filter"><input type="checkbox" id="ankiLowBox"> 低盒词（盒 ≤ 2）</label>
-        </div>
-        <p class="muted">导入 Anki 时使用 Tab 分隔，四列对应正面、背面、词盒/错次、标签。勾选多项时须同时符合。</p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th scope="col">单词</th><th scope="col">释义</th><th scope="col">词盒</th><th scope="col">错题次数</th></tr></thead>
-            <tbody id="weakRows"></tbody>
-          </table>
-        </div>
-      </article>
-    </section>
-    <section class="grid" id="packs" role="tabpanel" aria-labelledby="tab-packs" hidden>
-      <article class="card full" id="shelfCard">
-        <div class="heading">
-          <div>
-            <h2>词书书架 · 真题分级词库</h2>
-            <p class="muted" id="shelfSummary">加载书架目录中…</p>
-          </div>
-          <label class="actions muted">刷入目标
-            <select id="targetSlot" aria-label="词库槽位">
-              <option value="1">槽位 1</option>
-              <option value="2">槽位 2</option>
-              <option value="3">槽位 3</option>
-            </select>
-          </label>
-        </div>
-        <div class="pills" id="shelfFilters"></div>
-        <div class="shelf" id="shelfGrid"></div>
       </article>
       <article class="card">
         <div class="heading"><h2>自制词书</h2></div>
@@ -290,11 +358,11 @@
           <input id="packName" placeholder="我的词库" maxlength="23" required>
           <label for="packCsv">词条 CSV 或 TSV</label>
           <textarea id="packCsv" spellcheck="false" required placeholder="apple,n.,苹果,/ˈæpl/"></textarea>
+          <label for="customTargetSlot">导入目标</label>
+          <select id="customTargetSlot"></select>
           <div class="actions">
             <button type="submit" class="primary" data-device id="upload" disabled>导入到选中槽位</button>
             <button type="button" id="downloadPack">下载 .wpk</button>
-            <button type="button" data-device id="uploadWpkBtn" disabled>导入本地 .wpk</button>
-            <input id="wpkFile" type="file" accept=".wpk" hidden>
           </div>
         </form>
         <h3 class="subsection">掌机题面预览</h3>
@@ -306,7 +374,7 @@
         </div>
         <canvas class="quiz-preview" id="quizPreview" width="160" height="128" role="img" aria-label="小喵掌机题面，160×128 像素"></canvas>
         <h3>词表体检</h3>
-        <p class="muted" id="slotHint"></p>
+        <p class="muted" id="customSlotHint"></p>
         <p class="muted" id="qualitySummary" role="status"></p>
         <ul class="quality-issues" id="qualityIssues"></ul>
       </article>
@@ -314,40 +382,15 @@
         <div class="heading"><h2>快速示例</h2></div>
         <p class="muted">点选示例即可填入表单，离线时也可直接使用。</p>
         <div class="actions" id="sampleButtons"></div>
-        <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
-        <h3>掌机 3 槽位切换</h3>
-        <p class="muted" id="activePack">当前词库 · 等待连接</p>
-        <div class="actions">
-          <button data-device data-pack="0" disabled>内置600词</button>
-          <button data-device data-pack="1" disabled>槽位 1</button>
-          <button data-device data-pack="2" disabled>槽位 2</button>
-          <button data-device data-pack="3" disabled>槽位 3</button>
-          <button data-device id="deletePack" class="danger" disabled>删除所选槽位</button>
-        </div>
-        <progress id="uploadProgress" aria-label="词库上传进度" max="1" value="0"></progress>
-        <p id="uploadDetail" class="muted" aria-live="polite"></p>
+      </article>
+      <article class="card full">
+        <div class="heading"><h2>掌机信息</h2></div>
+        <p class="muted">当前版本 <strong class="num" id="firmwareVersion">待连接</strong></p>
       </article>
     </section>
-    <section class="grid" id="firmware" role="tabpanel" aria-labelledby="tab-firmware" hidden>
-      <article class="card help">
-        <div class="heading"><h2>固件与升级</h2></div>
-        <p>当前固件 <strong class="num" id="firmwareVersion">—</strong></p>
-        <p class="muted">升级前可先导出学习报告。查看项目发布页和仓库中的刷写说明。</p>
-        <div class="actions">
-          <a class="button" href="https://github.com/Dora321/esp32-wordpet">GitHub 仓库</a>
-          <a class="button" href="https://github.com/Dora321/esp32-wordpet/releases">固件发布页</a>
-        </div>
-      </article>
-      <article class="card help">
-        <div class="heading"><h2>连接帮助</h2></div>
-        <h3>USB-C 数据线</h3>
-        <p class="muted">电脑用 Chrome 或 Edge 打开伴侣页，连接数据线后点「连接掌机」。串口占用时请关闭 Arduino IDE、Thonny 或其他串口监视器。</p>
-        <h3>掌机 Wi-Fi</h3>
-        <p class="muted">在掌机开启家长模式，加入 WordPet-XXXX Wi-Fi，再用浏览器打开 http://192.168.4.1。iPhone、iPad 和 Safari 请用此方式。</p>
-      </article>
-    </section>
-    <footer class="foot"><span>WordPet · 词宠伴侣</span><span id="syncStamp">尚未同步时间</span></footer>
+    <footer class="foot"><span>WordPet Studio ｜ 词宠伴侣中心</span><span id="syncStamp">尚未同步时间</span></footer>
   </main>
+  <section id="printSheet" aria-label="A4 错题记忆卡"></section>
   <script>
     "use strict";
 
@@ -603,6 +646,12 @@
       byId("connect").textContent = online ? "断开" : (httpMode ? "连接 Wi-Fi 掌机" : "连接掌机");
       byId("connect").disabled = busy || (!httpMode && !serialAvailable);
       for (const control of document.querySelectorAll("[data-device]")) control.disabled = busy || !online;
+      for (const button of byId("deviceSlots").querySelectorAll("button")) {
+        button.disabled = busy || !online || ["empty", "current"].includes(slotStatus(Number(button.dataset.pack)));
+      }
+      byId("printCards").disabled ||= !info?.weakWords?.length;
+      byId("deletePack").disabled ||= slotStatus(targetSlot()) === "empty";
+      renderBatchHint();
     }
 
     async function dispose(link) {
@@ -683,11 +732,12 @@
         });
         transport = link;
         const hello = await link.connect();
-        if (hello.proto !== 1 && !/^WordPet-3\.[0-8]$/.test(hello.proto)) {
+        if (hello.proto !== 1 && !/^WordPet-3\.[0-9]$/.test(hello.proto)) {
           throw new LinkError("掌机协议版本不匹配，请检查固件版本。");
         }
         link.hasProfile = Array.isArray(hello.caps) && hello.caps.includes("profile");
         link.hasIpa = Array.isArray(hello.caps) && hello.caps.includes("ipa");
+        link.maxSlot = Array.isArray(hello.caps) && hello.caps.includes("slots10") ? 10 : 3;
         link.modernCsv = link.hasProfile || (hello.fw || hello.proto) === "WordPet-3.8";
         await syncTime(link);
         await refresh(link);
@@ -957,7 +1007,7 @@
       return item;
     }
 
-    function renderProfile(p, stage) {
+    function renderProfile(p, stage, slots) {
       byId("growthProfile").hidden = !p;
       if (!p) return;
       const stages = ["蛋", "幼", "少", "成"];
@@ -975,12 +1025,14 @@
         "铭牌 Lv." + p.plaqueLevel, "今日任务 " + tally(p.questBits, 3) + "/3",
         "光抚摸" + (p.lightTouchOn ? "开启" : "关闭"), "错题召回" + (p.recallOn ? "开启" : "关闭")
       ].join(" · ");
-      byId("profileStars").replaceChildren(...["内置词书", "槽位 1", "槽位 2", "槽位 3"].map((name, slot) => {
+      const books = slots || ["内置词书", "槽位 1", "槽位 2", "槽位 3"].map((name, slot) => ({
+        name, stars: (p.starBits >> (slot * 3)) & 7
+      }));
+      byId("profileStars").replaceChildren(...books.filter(Boolean).map(({ name, stars: bits }) => {
         const stars = document.createElement("span");
         stars.className = "star-medals";
         const tones = ["#8a502d", "#526372", "#886507"];
         const labels = ["铜星（见过全部词）", "银星（60% 达到 5 盒）", "金星（90% 达到 6 盒）"];
-        const bits = (p.starBits >> (slot * 3)) & 7;
         labels.forEach((label, index) => {
           const star = document.createElement("span");
           const earned = bitOn(bits, index);
@@ -1022,11 +1074,12 @@
       }));
     }
 
+    const petStages = ["词蛋", "幼崽小喵", "进化喵", "魔法喵"];
+
     function render(result) {
       const s = result?.snapshot;
-      const names = ["词蛋", "幼崽小喵", "进化喵", "魔法喵"];
       const branches = ["尚未分支", "学霸喵", "闪电喵", "坚持喵"];
-      byId("stage").textContent = s ? names[s.stage] || "进化喵" : "等待连接";
+      byId("stage").textContent = s ? petStages[s.stage] || "进化喵" : "等待连接";
       byId("branch").textContent = "进化分支 · " + (s ? branches[s.branch] || "—" : "—");
       byId("studyDay").textContent = "学习日 · " + (s ? "第 " + s.studyDay + " 天" : "—");
       for (const key of ["fish", "bossWins", "monstersTamed", "dueCount"]) byId(key).textContent = s?.[key] ?? "—";
@@ -1047,7 +1100,8 @@
       renderChart(result?.boxCounts);
       renderActivity(result?.logs, s);
       renderWeak(result?.weakWords);
-      renderProfile(result?.profile, s?.stage);
+      renderProfile(result?.profile, s?.stage, s?.slots);
+      renderSlots();
       renderSlotHint();
     }
 
@@ -1628,23 +1682,57 @@
     }
 
     const targetSlot = () => Number(byId("targetSlot").value) || 1;
+    const slotIds = () => Array.from({ length: transport?.maxSlot ?? 3 }, (_, index) => index + 1);
+
     function slotStatus(slot) {
       const s = info?.snapshot;
       if (s?.activePack === slot) return "current";
-      if (!Number.isInteger(s?.packMask)) return "unknown";
-      return bitOn(s.packMask, slot) ? "installed" : "empty";
+      const mask = s?.packSlotMask ?? s?.packMask;
+      if (!Number.isInteger(mask)) return "unknown";
+      return bitOn(mask, slot) ? "installed" : "empty";
+    }
+
+    function renderSlots() {
+      const ids = slotIds();
+      for (const key of ["targetSlot", "customTargetSlot"]) {
+        const select = byId(key);
+        if (select.options.length === ids.length) continue;
+        const selected = Number(select.value);
+        select.replaceChildren(...ids.map(id => new Option("槽位 " + id, id)));
+        if (ids.includes(selected)) select.value = selected;
+      }
+      byId("deviceSlots").replaceChildren(...[0, ...ids].map(id => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        const description = document.createElement("small");
+        const state = slotStatus(id);
+        const book = info?.snapshot.slots?.[id];
+        button.dataset.pack = id;
+        button.dataset.active = state === "current";
+        button.textContent = id ? "槽位 " + id : "内置词书";
+        description.textContent = book ? book.name + " ｜ " + book.wordCount + " 词" :
+          { empty: "空槽", installed: "已装书", current: info?.snapshot.packName || "使用中", unknown: "待确认" }[state];
+        if (state === "current" && book) description.textContent += " ｜ 使用中";
+        button.append(description);
+        item.append(button);
+        return item;
+      }));
     }
 
     function overwriteHint(slot) {
       const state = slotStatus(slot);
-      if (state === "current") return "槽位 " + slot + " 正在使用，导入将覆盖原词书。";
-      if (state === "installed") return "槽位 " + slot + " 已有词书，导入将覆盖原词书。";
+      const book = info?.snapshot.slots?.[slot];
+      const label = "槽位 " + slot + (book ? "「" + book.name + "」" : "");
+      if (state === "current") return label + "正在使用，导入将覆盖原词书。";
+      if (state === "installed") return label + "已有词书，导入将覆盖原词书。";
       if (state === "empty") return "槽位 " + slot + " 为空。";
       return "槽位 " + slot + " 状态未知。若槽位已有词书，导入将覆盖。";
     }
 
     function renderSlotHint() {
-      byId("slotHint").textContent = info ? overwriteHint(targetSlot()) : "连接掌机后可检查目标槽位。";
+      const hint = info ? overwriteHint(targetSlot()) : "连接掌机后可检查目标槽位。";
+      byId("slotHint").textContent = hint;
+      byId("customSlotHint").textContent = hint;
     }
 
     function confirmImport(name, slot) {
@@ -1751,7 +1839,8 @@
       }
       progress.max = bytes.length;
       progress.value = bytes.length;
-      const name = "WordPet-Backup-" + new Date().toISOString().slice(0, 10) + ".wpb";
+      const book = (info.snapshot.packName || "词书").replace(/[<>:"/\\|?*]/g, "_");
+      const name = "WordPet-Backup-" + book + "-" + new Date().toISOString().slice(0, 10) + ".wpb";
       download(bytes, "application/octet-stream", name);
       status.textContent = "已备份 " + bytes.length + " 字节";
       notice("备份已下载：" + name);
@@ -1787,7 +1876,102 @@
       download("\uFEFF" + csv.replace(/^\uFEFF/, ""), "text/csv;charset=utf-8", "WordPet-" + new Date().toISOString().slice(0, 10) + ".csv");
       notice("学习报告已下载。");
     }));
-    function ankiTsv(csv, bookName, lapsesOnly, lowBoxOnly, legacy = false) {
+
+    function studyWeek(result) {
+      const { snapshot: s, logs } = result;
+      const startDay = Math.max(1, s.studyDay - 6);
+      const recent = (logs || []).filter(log => log.studyDay >= startDay && log.studyDay <= s.studyDay);
+      const weeklyAnswers = recent.reduce((total, log) => total + log.answered, 0);
+      const weeklyCorrect = recent.reduce((total, log) => total + log.correct, 0);
+      return { startDay, weeklyAnswers, weeklyCorrect };
+    }
+
+    function weeklyCanvas(result, nickname) {
+      const { snapshot: s, profile, boxCounts, weakWords } = result;
+      const { startDay, weeklyAnswers, weeklyCorrect } = studyWeek(result);
+      const canvas = document.createElement("canvas");
+      canvas.width = 750;
+      canvas.height = 1200;
+      const ctx = canvas.getContext("2d");
+      const ink = "#292b23", muted = "#616556", green = "#3c5e47";
+      const rect = (x, y, width, height, color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, width, height);
+      };
+      const text = (value, x, y, size, color = ink, bold = false, width = 654) => {
+        ctx.fillStyle = color;
+        ctx.font = (bold ? "700 " : "400 ") + size + "px system-ui, Microsoft YaHei, sans-serif";
+        ctx.fillText(value, x, y, width);
+      };
+      const percent = (ok, total) => total ? Math.round(100 * ok / total) + "%" : "暂无";
+      const seen = s.firstRoundSeen ?? Math.max(0, s.vocabCount - boxCounts[0]);
+      const remaining = Math.max(0, s.vocabCount - seen);
+      const estimate = remaining === 0 ? "首轮已覆盖" : s.newPerDay
+        ? "按每日 " + s.newPerDay + " 个新词，估计还需 " + Math.ceil(remaining / s.newPerDay) + " 个学习日"
+        : "旧版掌机未提供每日新词量，暂无法估算";
+      const synchronized = s.lastSyncEpoch
+        ? new Date((s.lastSyncEpoch + (s.tzMin || 0) * 60) * 1000).toISOString().slice(0, 10)
+        : "尚未对时";
+      const skin = profile && skins[profile.skinEquipped];
+      const focus = [...(weakWords || [])].filter(word => word.lapses > 0).sort((a, b) => b.lapses - a.lapses).slice(0, 5);
+
+      rect(0, 0, 750, 1200, "#f5f1e8");
+      rect(0, 0, 750, 10, green);
+      text("WordPet Studio", 48, 66, 23, green, true);
+      text("家长学习周报", 48, 129, 50, ink, true);
+      text("学习日 " + startDay + " 至 " + s.studyDay + " ｜ 最近对时 " + synchronized, 48, 171, 23, muted);
+
+      rect(48, 208, 654, 126, "#fffcf6");
+      ctx.beginPath();
+      ctx.arc(105, 271, 34, 0, 2 * Math.PI);
+      ctx.fillStyle = skin ? rgb565Css(skin[1][1]) : "#e5ecdf";
+      ctx.fill();
+      ctx.strokeStyle = green;
+      ctx.stroke();
+      text(nickname, 163, 264, 34, ink, true, 510);
+      text((petStages[s.stage] || "小喵") + " ｜ 毛色 " + (skin?.[0] || "暂无记录"), 163, 303, 22, muted);
+
+      text("首轮覆盖", 48, 391, 24, green, true);
+      text((s.packName || "当前词书") + " ｜ " + (s.firstRoundSeen == null ? "至少 " : "") +
+        seen + " / " + s.vocabCount + " 词", 48, 434, 31, ink, true);
+      rect(48, 455, 654, 10, "#dcd7ca");
+      rect(48, 455, 654 * Math.min(1, seen / (s.vocabCount || 1)), 10, green);
+      text(estimate, 48, 504, 22, muted);
+
+      rect(48, 536, 654, 163, "#e5ecdf");
+      text("最近七个学习日的回合记录", 68, 574, 24, green, true);
+      text(weeklyAnswers ? weeklyAnswers + " 题 ｜ 正确率 " + percent(weeklyCorrect, weeklyAnswers) : "暂无答题回合记录", 68, 619, 30, ink, true);
+      text("掌机累计 " + s.answered + " 题 ｜ 正确率 " + percent(s.correct, s.answered), 68, 658, 22, muted);
+      text(profile ? "成长值 " + profile.gp + " GP ｜ 陪伴 " + profile.companionDays +
+        " 天 ｜ 完美日连胜 " + profile.perfectStreak + " 天" : "成长值、陪伴和连胜记录暂无", 48, 744, 22, muted);
+
+      text("最需巩固的五个词", 48, 804, 26, green, true);
+      if (!focus.length) text("当前词书暂无错词记录。", 48, 856, 23, muted);
+      focus.forEach((word, index) => {
+        const y = 849 + 42 * index;
+        text(word.en, 48, y, 24, ink, true, 219);
+        text(word.cnShort, 282, y, 22, muted, false, 310);
+        text("错 " + word.lapses + " 次", 611, y, 20, green, false, 91);
+        rect(48, y + 13, 654, 1, "#dcd7ca");
+      });
+      text("下周行动建议", 48, 1104, 24, green, true);
+      const advice = focus.length ? "先用折叠卡复习这些错词，再按计划学习新词。"
+        : remaining ? "从每天固定十分钟开始，先复习，再学新词。" : "首轮已完成，下周把时间留给间隔复习。";
+      text(advice, 48, 1148, 24);
+      return canvas;
+    }
+
+    byId("exportWeekly").addEventListener("click", () => {
+      const infoDay = info.snapshot.studyDay;
+      const report = weeklyCanvas(info, byId("petNickname").value.trim() || "小喵");
+      report.toBlob(png => {
+        if (!png) return notice("暂时无法生成周报，请重试。", true);
+        download(png, "image/png", "WordPet-Week-" + infoDay + ".png");
+        notice("家长学习周报已下载。");
+      }, "image/png");
+    });
+
+    function deviceCsvRows(csv, legacy) {
       let rows;
       try {
         rows = parseCsv(csv);
@@ -1800,22 +1984,67 @@
       const baseHeader = "en,pos,cnShort,box,lapses,dueDay";
       const hasIpa = header === baseHeader + ",ipa";
       if (!hasIpa && header !== baseHeader) throw new Error("掌机 CSV 缺少词盒或错题次数。");
-      const tsvField = value => {
-        const clean = value.replace(/[\t\r\n]+/g, " ");
-        return clean.includes('"') ? '"' + clean.replace(/"/g, '""') + '"' : clean;
-      };
-      const tag = "WordPet::" + bookName.trim().replace(/\s+/g, "_");
-      return rows.flatMap(({ fields, line }) => {
+      return rows.map(({ fields, line }) => {
         if (legacy && fields.length > 6) fields = [...fields.slice(0, 2), fields.slice(2, -3).join(","), ...fields.slice(-3)];
         const [word, pos, meaning, box, lapses, , ipa] = fields;
         if (fields.length !== (hasIpa ? 7 : 6) || !word || !/^[0-7]$/.test(box) || !/^\d+$/.test(lapses)) {
           throw new Error("掌机 CSV" + (line ? " 第 " + line + " 行" : "") + "的词盒数据无效。");
         }
+        return { word, pos, meaning, box, lapses, ipa };
+      });
+    }
+
+    function ankiTsv(csv, bookName, lapsesOnly, lowBoxOnly, legacy = false) {
+      const tsvField = value => {
+        const clean = value.replace(/[\t\r\n]+/g, " ");
+        return clean.includes('"') ? '"' + clean.replace(/"/g, '""') + '"' : clean;
+      };
+      const tag = "WordPet::" + bookName.trim().replace(/\s+/g, "_");
+      return deviceCsvRows(csv, legacy).flatMap(({ word, pos, meaning, box, lapses, ipa }) => {
         if ((lapsesOnly && Number(lapses) < 1) || (lowBoxOnly && Number(box) > 2)) return [];
         const back = [ipa ? "/" + ipa + "/" : "", pos, meaning].filter(Boolean).join(" ");
         return [[word, back, box + "/" + lapses, tag].map(tsvField).join("\t")];
       });
     }
+
+    function printFoldCards(bookName, words) {
+      const heading = document.createElement("header");
+      heading.className = "print-heading";
+      const title = document.createElement("h2");
+      title.textContent = "A4 错题记忆卡";
+      const guidance = document.createElement("p");
+      guidance.textContent = bookName + " ｜ 沿中间虚线把中文栏向后折，先看左侧自测，再展开核对。";
+      heading.append(title, guidance);
+      const makeRow = (front, back, pos = "") => {
+        const row = document.createElement("div");
+        row.className = "fold-row";
+        const test = document.createElement("strong");
+        test.textContent = front;
+        if (pos) {
+          const label = document.createElement("small");
+          label.textContent = pos;
+          test.append(label);
+        }
+        const answer = document.createElement("span");
+        answer.textContent = back;
+        row.append(test, answer);
+        return row;
+      };
+      byId("printSheet").replaceChildren(heading, makeRow("英文与词性", "中文释义与错次"), ...words.map(word =>
+        makeRow(word.en, word.cnShort + " ｜ 错 " + word.lapses + " 次", word.pos)));
+      document.body.classList.add("printing");
+      window.print();
+    }
+
+    window.addEventListener("afterprint", () => document.body.classList.remove("printing"));
+    byId("printCards").addEventListener("click", () => deviceAction(async link => {
+      const words = info.weakWords;
+      const csv = await link.exportCsv();
+      const positions = new Map(deviceCsvRows(csv, !link.modernCsv).map(word => [word.word, word.pos]));
+      printFoldCards(info.snapshot.packName || "当前词书", words.map(word => ({
+        ...word, pos: positions.get(word.en) || "词性未收录"
+      })));
+    }));
 
     byId("exportAnki").addEventListener("click", () => deviceAction(async link => {
       const name = info.snapshot.packName || (info.snapshot.activePack ? "槽位" + info.snapshot.activePack : "内置600词");
@@ -1831,7 +2060,13 @@
       clearTimeout(previewTimer);
       previewTimer = setTimeout(refreshPreview, 160);
     });
-    byId("targetSlot").addEventListener("change", renderSlotHint);
+    for (const key of ["targetSlot", "customTargetSlot"]) {
+      byId(key).addEventListener("change", event => {
+        byId("targetSlot").value = byId("customTargetSlot").value = event.target.value;
+        renderSlotHint();
+        updateControls();
+      });
+    }
     byId("previewDirection").addEventListener("change", renderQuizPreview);
     byId("previewWord").addEventListener("change", renderQuizPreview);
     byId("packForm").addEventListener("submit", event => {
@@ -1840,6 +2075,8 @@
         const pack = packFromForm();
         const slot = targetSlot();
         if (!confirmImport(byId("packName").value.trim(), slot)) return;
+        openTab(byId("tab-packs"));
+        byId("installCard").scrollIntoView();
         await uploadPack(link, pack, slot);
       });
     });
@@ -1864,17 +2101,20 @@
         notice(error.message, true);
       }
     });
-    document.querySelectorAll("[data-pack]").forEach(button => {
-      button.addEventListener("click", () => deviceAction(async link => {
+    byId("deviceSlots").addEventListener("click", event => {
+      const button = event.target.closest("button[data-pack]");
+      if (!button) return;
+      void deviceAction(async link => {
         const id = Number(button.dataset.pack);
         await link.request("PACK_SELECT", { packId: id });
         await refresh(link);
         notice(id ? "已切换到槽位 " + id + "。" : "已切换回内置 600 词。");
-      }));
+      });
     });
     byId("deletePack").addEventListener("click", () => {
       const slot = targetSlot();
-      if (!confirm("将删除掌机槽位 " + slot + " 的自定义词库，继续吗？")) return;
+      const book = info?.snapshot.slots?.[slot];
+      if (!confirm("将删除掌机槽位 " + slot + (book ? "「" + book.name + "」" : "的自定义词库") + "，继续吗？")) return;
       void deviceAction(async link => {
         await link.request("PACK_DELETE", { packId: slot });
         await refresh(link);
@@ -1884,6 +2124,84 @@
 
     let shelfData = null;
     let shelfFilter = "全部";
+
+    function renderPlan() {
+      const series = shelfData?.series.find(item => item.id === byId("planSeries").value);
+      const target = byId("examDate").value;
+      const warning = byId("planWarning");
+      warning.hidden = true;
+      if (!series) {
+        byId("planResult").textContent = "词书目录就绪后可选择系列。";
+        return;
+      }
+      const volumes = series.volumes + " 册 ｜ " + series.totalWords.toLocaleString("zh-CN") + " 词";
+      const now = new Date();
+      const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+      const days = (Date.parse(target + "T00:00:00Z") - today) / 86400000;
+      if (!(days > 0)) {
+        byId("planResult").textContent = volumes + "。请选择未来的考试日期。";
+        return;
+      }
+      const daily = Math.ceil(series.totalWords / days);
+      const finish = Math.ceil(series.totalWords / daily);
+      byId("planResult").textContent = volumes + " ｜ 距考试 " + days + " 天。每日建议 " +
+        daily + " 个新词，预计首轮 " + finish + " 天。";
+      warning.hidden = daily <= 20;
+    }
+
+    function booksToInstall() {
+      return shelfData?.books.filter(book => book.series === byId("batchSeries").value) || [];
+    }
+
+    function emptySlots() {
+      return slotIds().filter(id => slotStatus(id) === "empty");
+    }
+
+    function renderBatchHint() {
+      const books = booksToInstall();
+      const empty = emptySlots();
+      const available = Boolean(info && books.length && empty.length >= books.length);
+      byId("uploadSeries").disabled = busy || !available;
+      byId("batchHint").textContent = !info ? "连接掌机后，可将整套词书按册序装入空槽。"
+        : !books.length ? "请选择要装入掌机的系列。当前有 " + empty.length + " 个已确认空槽。"
+        : available ? books.length + " 册将依次装入槽位 " + empty.slice(0, books.length).join("、") + "。"
+        : "整套共 " + books.length + " 册，当前有 " + empty.length + " 个已确认空槽。可从书架单册安装。";
+    }
+
+    async function fetchBook(book) {
+      const response = await fetch("books/" + book.wpk);
+      if (!response.ok) throw new Error("下载词书失败 (HTTP " + response.status + ")。");
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (crc32(bytes) !== book.crc32) throw new Error("词书文件校验失败，请重试。");
+      return bytes;
+    }
+
+    byId("planSeries").addEventListener("change", renderPlan);
+    byId("examDate").addEventListener("input", renderPlan);
+    byId("batchSeries").addEventListener("change", renderBatchHint);
+    byId("uploadSeries").addEventListener("click", () => deviceAction(async link => {
+      const books = booksToInstall();
+      const slots = emptySlots().slice(0, books.length);
+      if (!books.length || slots.length !== books.length) return;
+      const listing = books.map((book, index) => "槽位 " + slots[index] + "  " + book.title).join("\n");
+      if (!confirm("按以下顺序安装整套词书？\n" + listing)) return;
+      byId("installCard").scrollIntoView();
+      byId("uploadDetail").textContent = "正在下载并检查整套词书…";
+      let completed = 0;
+      try {
+        const files = await Promise.all(books.map(fetchBook));
+        for (const [index, bytes] of files.entries()) {
+          await uploadPack(link, bytes, slots[index]);
+          completed++;
+        }
+      } catch (error) {
+        await refresh(link).catch(() => {});
+        byId("uploadDetail").textContent = "本次确认完成 " + completed + "/" + books.length + " 册。";
+        throw new Error("整套安装中断。请按槽位状态核对已安装词书，再单册安装剩余词书。" + error.message);
+      }
+      notice("已按顺序装入 " + completed + " 册词书。");
+    }));
+
     function renderShelf() {
       if (!shelfData) return;
       const grid = byId("shelfGrid");
@@ -1899,22 +2217,19 @@
         flashBtn.type = "button";
         flashBtn.className = "primary";
         flashBtn.dataset.device = "";
-        flashBtn.textContent = "刷入掌机";
+        flashBtn.textContent = "USB 安装";
         flashBtn.addEventListener("click", () => deviceAction(async link => {
           const slot = targetSlot();
           if (!confirmImport(book.title + "（" + book.count + "词）", slot)) return;
+          byId("installCard").scrollIntoView();
           byId("uploadDetail").textContent = "正在下载 " + book.title + "…";
-          const res = await fetch("books/" + book.wpk);
-          if (!res.ok) throw new Error("下载词书失败 (HTTP " + res.status + ")。");
-          const bytes = new Uint8Array(await res.arrayBuffer());
-          if (crc32(bytes) !== book.crc32) throw new Error("词书文件 CRC 校验失败，请重试。");
-          await uploadPack(link, bytes, slot);
+          await uploadPack(link, await fetchBook(book), slot);
         }));
         const dl = document.createElement("a");
         dl.className = "button";
         dl.href = "books/" + book.wpk;
         dl.download = book.wpk;
-        dl.textContent = "下载";
+        dl.textContent = "下载 .wpk 到手机";
         el.querySelector(".actions").append(flashBtn, dl);
         return el;
       }));
@@ -1930,7 +2245,11 @@
         const res = await fetch("books/manifest.json", { cache: "no-store" });
         if (!res.ok) throw new Error();
         shelfData = await res.json();
-        byId("shelfSummary").textContent = "共 " + shelfData.series.length + " 大系列 · " + shelfData.totalVolumes + " 册 · " + shelfData.totalWords.toLocaleString() + " 词（每册 A-Z 均衡分册，一键刷入槽位 1–3）";
+        byId("shelfSummary").textContent = "共 " + shelfData.series.length + " 大系列 ｜ " + shelfData.totalVolumes + " 册 ｜ " + shelfData.totalWords.toLocaleString("zh-CN") + " 词";
+        const seriesOptions = () => shelfData.series.map(series => new Option(series.title, series.id));
+        byId("planSeries").replaceChildren(...seriesOptions());
+        byId("batchSeries").replaceChildren(new Option("选择系列", ""), ...seriesOptions());
+        renderPlan();
         const tags = ["全部", ...new Set(shelfData.series.map(s => s.tag))];
         byId("shelfFilters").replaceChildren(...tags.map(tag => {
           const btn = document.createElement("button");
@@ -1947,19 +2266,20 @@
         }));
         renderShelf();
       } catch {
-        byId("shelfSummary").textContent = "当前页面未部署在线词书目录，可使用下方「导入本地 .wpk」或 CSV 制作词库。";
+        byId("shelfSummary").textContent = "暂时无法加载在线词书目录，请刷新重试。已下载的词书仍可用 .wpk 文件导入。";
+        byId("planSeries").replaceChildren(new Option("目录加载失败", ""));
+        renderPlan();
       }
     }
     void loadShelf();
 
     byId("connectionHelp").textContent = httpMode
       ? "掌机 Wi-Fi 模式 · 可离线查看学习记录、同步时间和导入词库。"
-      : "用 USB-C 数据线连接掌机，查看学习记录、同步时间或导入词库。";
+      : "选词书、看学习周报，把掌机上的成长记录带回家。";
     render(null);
     refreshPreview();
     updateControls();
     if (httpMode) void toggleConnection();
-    else if (!serialAvailable) notice("当前浏览器无法使用 WebSerial。请在掌机开启家长模式，加入 WordPet-XXXX 后打开 http://192.168.4.1。");
   </script>
 </body>
 </html>

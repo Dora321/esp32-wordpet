@@ -55,7 +55,7 @@
       <ul id="slots"><li>等待掌机状态</li></ul>
       <div class="row">
         <label for="slot">目标槽位</label>
-        <select id="slot"><option value="1">槽位 1</option><option value="2">槽位 2</option><option value="3">槽位 3</option></select>
+        <select id="slot"></select>
         <button data-device id="upload" class="primary" disabled>导入 .wpk</button>
         <button data-device id="select" disabled>切换到目标槽</button>
         <button data-device id="builtin" disabled>切回内置词书</button>
@@ -147,9 +147,12 @@
     }
 
     function slotState(id) {
-      if (id === snapshot?.activePack) return "使用中";
-      if (!Number.isInteger(snapshot?.packMask)) return "状态未知";
-      return snapshot.packMask & (1 << id) ? "已安装" : "空";
+      const mask = snapshot?.packSlotMask ?? snapshot?.packMask;
+      if (!Number.isInteger(mask)) return "状态未知";
+      if (!(mask & (1 << id))) return "空";
+      const book = snapshot.slots?.[id];
+      const label = book ? book.name + " ｜ " + book.wordCount + " 词" : "已安装";
+      return id === snapshot.activePack ? label + " ｜ 使用中" : label;
     }
 
     async function refresh() {
@@ -163,7 +166,11 @@
       $("study").textContent = "第 " + s.studyDay + " 天 / " + s.dueCount + " 词";
       $("stamp").textContent = s.lastSyncEpoch
         ? "上次对时 " + new Date(s.lastSyncEpoch * 1000).toLocaleString("zh-CN") : "尚未对时";
-      $("slots").replaceChildren(...[1,2,3].map(id => {
+      const ids = Array.from({length:s.slots ? s.slots.length - 1 : 3}, (_, index) => index + 1);
+      const selected = selectedSlot();
+      $("slot").replaceChildren(...ids.map(id => new Option("槽位 " + id, id)));
+      if (ids.includes(selected)) $("slot").value = selected;
+      $("slots").replaceChildren(...ids.map(id => {
         const item = document.createElement("li");
         item.textContent = "槽位 " + id + " · " + slotState(id);
         return item;

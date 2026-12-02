@@ -80,8 +80,8 @@ std::string serialCommand(CompanionProto& proto, const char* line) {
 
 void testPing() {
   CompanionProto proto;
-  const char* expected = "{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.9\","
-                         "\"caps\":[\"profile\",\"wpb3\",\"weak16\",\"ipa\"]}\n";
+  const char* expected = "{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-4.0\","
+                         "\"caps\":[\"profile\",\"wpb3\",\"weak16\",\"ipa\",\"slots10\",\"studio\"]}\n";
   assert(command(proto, R"({"cmd":"PING"})") == expected);
   assert(serialCommand(proto, "boot noise\n@WP {\"cmd\":\"PING\"}\r\n") ==
          std::string("@WP ") + expected);

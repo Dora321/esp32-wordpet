@@ -1,6 +1,7 @@
 #pragma once
 
 #include "growth_v36.h"
+#include "vocab_pack.h"
 
 #include <cstring>
 
@@ -24,6 +25,24 @@ struct __attribute__((packed)) WordStateFileHeader {
 static_assert(sizeof(WordStateFileHeader) == 14, "Word-state file header must be 14 bytes");
 
 namespace wp_storage_detail {
+
+// The v3.5 counters and v3.6 star mask are persisted for slots 0 through 3.
+inline constexpr bool legacyShelfSlot(uint8_t slot) { return slot < 4; }
+
+template<class GameplaySave>
+void syncLegacyShelfStats(GameplaySave& save, GrowthSaveV36& growth, uint8_t slot,
+                          const wp_growth::ShelfStats& stats, uint16_t count,
+                          bool& gameplayDirty, bool& growthDirty) {
+  if (!legacyShelfSlot(slot)) return;
+  gameplayDirty |= save.slotBox2[slot] != stats.box2 || save.slotBox4[slot] != stats.box4 ||
+                   save.slotBox5[slot] != stats.box5;
+  save.slotBox2[slot] = stats.box2;
+  save.slotBox4[slot] = stats.box4;
+  save.slotBox5[slot] = stats.box5;
+  const uint16_t oldStars = growth.starBits;
+  wp_growth::updateStars(growth, slot, stats.stars(count));
+  growthDirty |= growth.starBits != oldStars;
+}
 inline constexpr std::size_t DATA_OFFSET = sizeof(WordStateFileHeader);
 inline constexpr std::size_t DATA_CRC_OFFSET = offsetof(WordStateFileHeader, dataCrc);
 
@@ -178,11 +197,11 @@ public:
     const unsigned latest = wp_storage_detail::newerGeneration(slots_[1].generation, slots_[0].generation) ? 1 : 0;
     const Snapshot& snapshot = slots_[previous ? latest ^ 1u : latest];
     uint8_t pack = previous ? 0xFF : 0;
-    if (snapshot.generation && snapshot.cfg.activePack <= 3) {
+    if (snapshot.generation && snapshot.cfg.activePack < TOTAL_PACK_SLOTS) {
       pack = snapshot.cfg.activePack;
     } else if (!previous && !hasSnapshots && prefs.getUChar("schema", 0) == SCHEMA) {
       CfgSaveV2 cfg{};
-      if (readBlob(prefs, "cfg", cfg) && cfg.activePack <= 3) pack = cfg.activePack;
+      if (readBlob(prefs, "cfg", cfg) && cfg.activePack < TOTAL_PACK_SLOTS) pack = cfg.activePack;
     }
     prefs.end();
     return pack;
@@ -192,7 +211,7 @@ public:
 
   LoadStatus load(WordPetEngine& engine, uint16_t count, uint32_t packCrc, uint32_t nowMs, uint8_t slot) {
     loadedExisting_ = false;
-    if (count > WP_MAX_WORDS || slot > 3 || !begin()) return LOAD_CORRUPT;
+    if (count > WP_MAX_WORDS || slot >= TOTAL_PACK_SLOTS || !begin()) return LOAD_CORRUPT;
     Preferences prefs;
     bool hasSnapshots = false;
     bool hasGlobal = false;
@@ -232,7 +251,7 @@ public:
       return LOAD_CORRUPT;
     }
 
-    for (uint8_t i = 0; i < 4; ++i) {
+    for (uint8_t i = 0; i < TOTAL_PACK_SLOTS; ++i) {
       if (slotHasFiles(i)) return LOAD_CORRUPT;
     }
     if (LittleFS.exists("/log/days.bin")) return LOAD_CORRUPT;
@@ -248,7 +267,7 @@ public:
   // Switching books retains global progress and only loads the destination's word states.
   LoadStatus loadPackWords(WordPetEngine& engine, uint16_t count, uint32_t packCrc,
                            uint8_t slot, bool replacingPack) {
-    if (count > WP_MAX_WORDS || slot > 3 || !begin()) return LOAD_CORRUPT;
+    if (count > WP_MAX_WORDS || slot >= TOTAL_PACK_SLOTS || !begin()) return LOAD_CORRUPT;
     const std::size_t size = wordStateFileSize(count);
     std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[size]);
     if (!data) return LOAD_OOM;
@@ -263,8 +282,8 @@ public:
   bool flush(const WordPetEngine& engine, uint32_t packCrc, uint32_t nowMs, bool force = false) {
     if (!shouldFlush(nowMs, force)) return true;
     const uint16_t count = engine.vocabCount;
-    const uint8_t slot = engine.cfg.activePack <= 3 ? engine.cfg.activePack : 0;
-    if (count > WP_MAX_WORDS || !begin() ||
+    const uint8_t slot = engine.cfg.activePack;
+    if (count > WP_MAX_WORDS || slot >= TOTAL_PACK_SLOTS || !begin() ||
         (!LittleFS.exists("/state") && !LittleFS.mkdir("/state"))) return false;
     Preferences prefs;
     if (!prefs.begin("wp2", false)) return false;
@@ -321,7 +340,7 @@ public:
 
   // Read an inactive slot without replacing the active engine or its daily state.
   bool countSlotBoxes(uint8_t slot, uint16_t count, uint32_t packCrc, wp_growth::ShelfStats& stats) {
-    if (count > WP_MAX_WORDS || !begin()) return false;
+    if (count > WP_MAX_WORDS || slot >= TOTAL_PACK_SLOTS || !begin()) return false;
     std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[wordStateFileSize(count)]);
     SaveLocation location = NONE;
     if (!data || !findSlotFile(slot, count, packCrc, data.get(), location)) return false;
@@ -338,7 +357,7 @@ private:
   enum SaveLocation { NONE, PRIMARY, BACKUP };
 
   static void slotPath(char (&out)[16], uint8_t slot, const char* ext) {
-    std::snprintf(out, sizeof(out), "/state/p%u.%s", static_cast<unsigned>(slot <= 3 ? slot : 0), ext);
+    std::snprintf(out, sizeof(out), "/state/p%u.%s", static_cast<unsigned>(slot), ext);
   }
 
   struct Snapshot {
@@ -468,7 +487,7 @@ private:
 
   bool readSnapshots(Preferences& prefs) {
     for (unsigned i = 0; i < 2; ++i) {
-      if (!readBlob(prefs, snapshotKey(i), slots_[i]) || slots_[i].cfg.activePack > 3 ||
+      if (!readBlob(prefs, snapshotKey(i), slots_[i]) || slots_[i].cfg.activePack >= TOTAL_PACK_SLOTS ||
           slots_[i].count > WP_MAX_WORDS) slots_[i] = {};
     }
     return slots_[0].generation || slots_[1].generation;
@@ -488,7 +507,8 @@ private:
                            bool forPublish = false) {
     if (findSlotFile(slot, count, packCrc, data, location, requiredWordCrc)) return true;
     // Older firmware used slot 0 even for custom books. Keep that file untouched on publish.
-    if (slot == 0 || !findSlotFile(0, count, packCrc, data, location, requiredWordCrc)) return false;
+    if (!slot || !wp_storage_detail::legacyShelfSlot(slot) ||
+        !findSlotFile(0, count, packCrc, data, location, requiredWordCrc)) return false;
     if (forPublish) location = NONE;
     return true;
   }

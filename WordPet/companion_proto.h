@@ -12,11 +12,20 @@
 
 #include "storage_v2.h"
 
+struct CompanionPackSlot {
+  char name[25];
+  uint16_t wordCount;
+  uint8_t stars;
+};
+
 struct CompanionSnapshot {
   uint16_t studyDay, totalDays, fish, lv, vocabCount, dueCount, overdueCount, monstersTamed;
   uint32_t answered, correct, lastSyncEpoch, deviceEpoch;
   int16_t tzMin;
   uint8_t stage, branch, hunger, mood, activePack, packMask, decoOwned, decoEquipped, bossWins;
+  uint8_t newPerDay;
+  uint16_t packSlotMask, firstRoundSeen;
+  CompanionPackSlot slots[TOTAL_PACK_SLOTS];
   uint16_t boxCounts[8];
   char packName[25];
   float tempC;
@@ -503,7 +512,8 @@ private:
     if (!parsed || !cmd.quoted) return error(out, "json");
     if (cmd.matches("PING")) {
       // Existing WebSerial pages require the numeric wire protocol version.
-      out.print("{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.9\",\"caps\":[\"profile\",\"wpb3\",\"weak16\",\"ipa\"]}\n");
+      out.print("{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-4.0\","
+                "\"caps\":[\"profile\",\"wpb3\",\"weak16\",\"ipa\",\"slots10\",\"studio\"]}\n");
       return;
     }
     if (cmd.matches("INFO")) return writeInfo(out);
@@ -512,8 +522,8 @@ private:
     if (cmd.matches("PACK_BEGIN")) return beginPack(fields, out);
     if (cmd.matches("PACK_CHUNK")) return chunkPack(fields, out);
     if (cmd.matches("PACK_END")) return endPack(out);
-    if (cmd.matches("PACK_SELECT")) return selectPack(fields, out);
-    if (cmd.matches("PACK_DELETE")) return deletePack(fields, out);
+    if (cmd.matches("PACK_SELECT") || cmd.matches("SELECT_PACK")) return selectPack(fields, out);
+    if (cmd.matches("PACK_DELETE") || cmd.matches("DELETE_PACK")) return deletePack(fields, out);
     if (cmd.matches("BACKUP_EXPORT")) return exportBackupBase64(out);
     if (cmd.matches("BACKUP_BEGIN")) return beginBackup(fields, out);
     if (cmd.matches("BACKUP_CHUNK")) return chunkPack(fields, out);
@@ -546,6 +556,24 @@ private:
     numberField(out, ",\"mood\":", s.mood);
     numberField(out, ",\"activePack\":", s.activePack);
     numberField(out, ",\"packMask\":", s.packMask);
+    numberField(out, ",\"packSlotMask\":", s.packSlotMask);
+    numberField(out, ",\"firstRoundSeen\":", s.firstRoundSeen);
+    numberField(out, ",\"newPerDay\":", s.newPerDay);
+    out.print(",\"slots\":[");
+    for (uint8_t id = 0; id < TOTAL_PACK_SLOTS; ++id) {
+      if (id) out.write(',');
+      if (!(s.packSlotMask & (1u << id))) {
+        out.print("null");
+        continue;
+      }
+      const auto& slot = s.slots[id];
+      out.print("{\"name\":");
+      writeString(out, slot.name, sizeof(slot.name));
+      numberField(out, ",\"wordCount\":", slot.wordCount);
+      numberField(out, ",\"stars\":", slot.stars);
+      out.write('}');
+    }
+    out.write(']');
     numberField(out, ",\"decoOwned\":", s.decoOwned);
     numberField(out, ",\"decoEquipped\":", s.decoEquipped);
     numberField(out, ",\"bossWins\":", s.bossWins);
@@ -616,11 +644,7 @@ private:
 
   static bool readPackId(const Fields& fields, uint32_t& id, bool allowBuiltIn = false) {
     return wp_companion_detail::readUnsigned(fields[Fields::PACK_ID], id) &&
-           id <= 3 && (allowBuiltIn || id > 0);
-  }
-
-  static void packPath(char (&path)[16], uint8_t id, const char* extension) {
-    std::snprintf(path, sizeof(path), "/packs/p%u.%s", static_cast<unsigned>(id), extension);
+           id < TOTAL_PACK_SLOTS && (allowBuiltIn || id > 0);
   }
 
   static bool hasFileSize(const char* path, size_t size) {
@@ -638,7 +662,7 @@ private:
       LittleFS.remove("/state/restore.tmp");
     } else {
       char path[16];
-      packPath(path, upload_.packId, "tmp");
+      wp_vocab_detail::packPath(path, upload_.packId, "tmp");
       LittleFS.remove(path);
     }
     upload_ = {};
@@ -655,7 +679,7 @@ private:
     if (!LittleFS.begin(false, "/littlefs", 10, "spiffs") ||
         (!LittleFS.exists("/packs") && !LittleFS.mkdir("/packs"))) return error(out, "fs");
     char path[16];
-    packPath(path, id, "tmp");
+    wp_vocab_detail::packPath(path, id, "tmp");
     upload_.file = LittleFS.open(path, "w");
     if (!upload_.file) return error(out, "fs");
     upload_.packId = id;
@@ -729,9 +753,9 @@ private:
 
     upload_.file.close();
     char temp[16], finalPath[16], backup[16];
-    packPath(temp, id, "tmp");
-    packPath(finalPath, id, "wpk");
-    packPath(backup, id, "bak");
+    wp_vocab_detail::packPath(temp, id, "tmp");
+    wp_vocab_detail::packPath(finalPath, id, "wpk");
+    wp_vocab_detail::packPath(backup, id, "bak");
     if (!hasFileSize(temp, upload_.size)) {
       cancelUpload();
       return error(out, "fs");

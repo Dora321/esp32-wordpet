@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <cstdio>
 
 #ifdef ARDUINO
 #include <LittleFS.h>
@@ -12,6 +13,9 @@
 #include "vocab_data.h"
 #include "ipa_font5x7.h"
 #include "vocab_ipa.h"
+
+static constexpr uint8_t MAX_CUSTOM_PACKS = 10;
+static constexpr uint8_t TOTAL_PACK_SLOTS = MAX_CUSTOM_PACKS + 1;
 
 struct VocabView {
   char en[20];
@@ -47,7 +51,11 @@ struct PackHeader {
 };
 
 inline bool customId(uint8_t id) {
-  return id >= 1 && id <= 3;
+  return id >= 1 && id <= MAX_CUSTOM_PACKS;
+}
+
+inline void packPath(char (&path)[16], uint8_t id, const char* extension) {
+  std::snprintf(path, sizeof(path), "/packs/p%u.%s", static_cast<unsigned>(id), extension);
 }
 
 inline uint16_t le16(const uint8_t* bytes) {
@@ -375,15 +383,22 @@ public:
 
   bool hasCustomPack(uint8_t packId) {
     if (!wp_vocab_detail::customId(packId) || !mountLittleFS()) return false;
-    char path[] = "/packs/p0.wpk";
-    path[8] = '0' + packId;
+    char path[16];
+    wp_vocab_detail::packPath(path, packId, "wpk");
     return LittleFS.exists(path);
+  }
+
+  bool customPackHeader(uint8_t packId, wp_vocab_detail::PackHeader& header) {
+    if (!wp_vocab_detail::customId(packId) || !mountLittleFS()) return false;
+    File file = openPack(packId);
+    return file && !file.isDirectory() &&
+           wp_vocab_detail::readHeader(wp_vocab_detail::FileReader{file}, file.size(), header);
   }
 
   bool deleteCustomPack(uint8_t packId) {
     if (!wp_vocab_detail::customId(packId) || !mountLittleFS()) return false;
-    char path[] = "/packs/p0.wpk";
-    path[8] = '0' + packId;
+    char path[16];
+    wp_vocab_detail::packPath(path, packId, "wpk");
     if (!LittleFS.remove(path)) return false;
     if (activePackId == packId && (!buffer_ || ownedBuf_)) useBuiltIn();
     return true;
@@ -430,8 +445,8 @@ private:
   bool mounted_ = false, radioActive_ = false;
 
   static File openPack(uint8_t packId) {
-    char path[] = "/packs/p0.wpk";
-    path[8] = '0' + packId;
+    char path[16];
+    wp_vocab_detail::packPath(path, packId, "wpk");
     return LittleFS.open(path, "r");
   }
 
