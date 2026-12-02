@@ -4,6 +4,7 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <esp_mac.h>
+#include <esp_random.h>
 
 #include "companion_proto.h"
 
@@ -30,8 +31,14 @@ public:
 
     const IPAddress ip(192, 168, 4, 1);
     const IPAddress mask(255, 255, 255, 0);
-    if (!WiFi.mode(WIFI_AP) || !WiFi.softAPConfig(ip, ip, mask) ||
-        !WiFi.softAP(ssid_) || !dns_.start(53, "*", ip)) {
+    if (!WiFi.mode(WIFI_AP)) {
+      stopRadio();
+      return false;
+    }
+    std::snprintf(apPassword_, sizeof(apPassword_), "%08lu",
+                  static_cast<unsigned long>(esp_random() % 100000000u));
+    if (!WiFi.softAPConfig(ip, ip, mask) ||
+        !WiFi.softAP(ssid_, apPassword_) || !dns_.start(53, "*", ip)) {
       dns_.stop();
       stopRadio();
       return false;
@@ -57,6 +64,7 @@ public:
   }
 
   const char* ssid() const { return ssid_; }
+  const char* password() const { return apPassword_; }
   int clientCount() const { return active() ? WiFi.softAPgetStationNum() : 0; }
   bool active() const { return proto_ != nullptr; }
 
@@ -112,12 +120,14 @@ private:
   WebServer server_{80};
   DNSServer dns_;
   char ssid_[sizeof("WordPet-XXXX")] = {};
+  char apPassword_[9] = {};
   bool routesRegistered_ = false;
 
   void stopRadio() {
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_OFF);
     ssid_[0] = '\0';
+    apPassword_[0] = '\0';
   }
 
   void registerRoutes() {

@@ -8,16 +8,19 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 
+#include "duel_score.h"
+
 enum EspNowPacketType : uint8_t {
   PKT_BEACON = 1,
   PKT_DUEL_INVITE = 2,
   PKT_DUEL_ACCEPT = 3,
-  PKT_DUEL_ROUND_WIN = 4,
+  PKT_DUEL_SCORE = 4,
   PKT_VISIT_GIFT = 5,
+  MSG_SCORE_ACK = 6,
 };
 
 struct __attribute__((packed)) EspNowPacket {
-  char magic[4] = {'W', 'P', 'N', '2'};
+  char magic[4] = {'W', 'P', 'N', '3'};
   uint8_t type = PKT_BEACON;
   uint8_t stage = 0, branch = 0, decoMask = 0;
   uint16_t senderTag = 0;
@@ -84,6 +87,7 @@ public:
     portENTER_CRITICAL(&mux_);
     instance_ = nullptr;
     found_ = false;
+    lastPeerMessageMs_ = 0;
     peer_ = {};
     read_ = write_ = count_ = 0;
     portEXIT_CRITICAL(&mux_);
@@ -110,9 +114,8 @@ public:
     sendToPeer(makePacket(PKT_DUEL_ACCEPT));
   }
 
-  void sendDuelRoundWin(uint8_t roundIdx, uint16_t answerMs) {
-    if (roundIdx >= 5) return;
-    EspNowPacket packet = makePacket(PKT_DUEL_ROUND_WIN);
+  void sendDuelScore(uint8_t roundIdx, uint16_t answerMs, bool ack = false) {
+    EspNowPacket packet = makePacket(ack ? MSG_SCORE_ACK : PKT_DUEL_SCORE);
     packet.roundIdx = roundIdx;
     packet.answerMs = answerMs;
     sendToPeer(packet);
@@ -143,6 +146,13 @@ public:
     return found;
   }
 
+  uint32_t lastPeerMessageMs() const {
+    portENTER_CRITICAL(&mux_);
+    const uint32_t last = lastPeerMessageMs_;
+    portEXIT_CRITICAL(&mux_);
+    return last;
+  }
+
   uint16_t peerTag() const { return peerSnapshot().senderTag; }
   uint8_t peerStage() const { return peerSnapshot().stage; }
   uint8_t peerBranch() const { return peerSnapshot().branch; }
@@ -169,6 +179,7 @@ private:
   uint8_t localMac_[6]{};
 
   bool found_ = false;
+  uint32_t lastPeerMessageMs_ = 0;
   EspNowPacket peer_;
   uint8_t peerMac_[6]{};
   EspNowEvent events_[QUEUE_SIZE];
@@ -218,17 +229,19 @@ private:
     if (!info || !info->src_addr || !data || len != static_cast<int>(sizeof(EspNowPacket))) return;
     EspNowPacket packet;
     std::memcpy(&packet, data, sizeof(packet));
-    if (std::memcmp(packet.magic, "WPN2", sizeof(packet.magic)) != 0 ||
-        packet.type < PKT_BEACON || packet.type > PKT_VISIT_GIFT ||
+    if (std::memcmp(packet.magic, "WPN3", sizeof(packet.magic)) != 0 ||
+        packet.type < PKT_BEACON || packet.type > MSG_SCORE_ACK ||
         packet.senderTag != tagFromMac(info->src_addr) ||
-        (packet.type == PKT_DUEL_ROUND_WIN && packet.roundIdx >= 5)) return;
+        ((packet.type == PKT_DUEL_SCORE || packet.type == MSG_SCORE_ACK) &&
+         packet.roundIdx >= wp_duel::ROUND_COUNT)) return;
+    const uint32_t nowMs = millis();
     portENTER_CRITICAL(&mux_);
-    if (instance_) instance_->receive(info->src_addr, packet);
+    if (instance_) instance_->receive(info->src_addr, packet, nowMs);
     portEXIT_CRITICAL(&mux_);
   }
 
   // The first discovered console stays selected for the current multiplayer session.
-  void receive(const uint8_t* mac, const EspNowPacket& packet) {
+  void receive(const uint8_t* mac, const EspNowPacket& packet, uint32_t nowMs) {
     if (std::memcmp(mac, localMac_, sizeof(localMac_)) == 0) return;
     if (found_ && std::memcmp(mac, peerMac_, sizeof(peerMac_)) != 0) return;
     const bool unchangedBeacon = found_ && packet.type == PKT_BEACON &&
@@ -238,6 +251,7 @@ private:
       found_ = true;
       std::memcpy(peerMac_, mac, sizeof(peerMac_));
     }
+    if (packet.type != PKT_VISIT_GIFT) lastPeerMessageMs_ = nowMs;
     peer_ = packet;
     if (unchangedBeacon || count_ == QUEUE_SIZE) return;
     events_[write_].packet = packet;

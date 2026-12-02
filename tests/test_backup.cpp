@@ -162,6 +162,20 @@ int main() {
   assert(std::memcmp(&v35, &restoredV35, sizeof(v35)) == 0);
   assert(std::memcmp(&growth, &restoredGrowth, sizeof(growth)) == 0);
 
+  // A different book must leave the entire target save intact, including its word states and logs.
+  dst.words[5].hist = 0xA4;
+  dstLogs.append({13, 1796186400u, 8, 7, 2, 4});
+  const uint32_t otherCrc = packCrc ^ 1u;
+  std::vector<uint8_t> before(wp_backup::backupSize(600, 3, true));
+  std::vector<uint8_t> after(before.size());
+  assert(wp_backup::serializeBackup(dst, dstV3, dstLogs, otherCrc, before.data(), before.size(),
+                                    &restoredV35, &restoredGrowth) == before.size());
+  assert(!wp_backup::deserializeBackup(extended.data(), extended.size(), 600, otherCrc, dst, dstV3, dstLogs,
+                                       &restoredV35, &restoredGrowth, &hasExtension));
+  assert(wp_backup::serializeBackup(dst, dstV3, dstLogs, otherCrc, after.data(), after.size(),
+                                    &restoredV35, &restoredGrowth) == after.size());
+  assert(before == after);
+
   // Validate the extension before touching any outputs, even with a matching payload CRC.
   extended[need] = 2;
   auto* payload = extended.data() + wp_backup::HEADER_BYTES;

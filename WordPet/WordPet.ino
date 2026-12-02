@@ -23,6 +23,7 @@
 #include "companion_proto.h"
 #include "wifi_portal.h"
 #include "espnow_multi.h"
+#include "csv_escape.h"
 
 // Double Arduino loopTask stack from 8KB to 16KB to keep LittleFS/NVS/WiFi/WebServer headroom safe.
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -187,6 +188,7 @@ static constexpr const char* QUEST_NAMES[] = {
   "摸摸小喵", "喂一次零食", "玩1局小游戏", "闪卡复习3词", "查看怪兽图鉴"
 };
 static uint32_t    saveRetryAfterMs = 0;
+static bool        storageReadOnly = false;
 static uint32_t    syncBootMillis = 0;
 
 // Visiting friend kitty overlay on Home
@@ -195,6 +197,7 @@ static uint8_t  friendStage = 1, friendBranch = 0;
 static uint32_t friendUntilMs = 0;
 
 static constexpr uint32_t SCREENSAVER_IDLE_MS = 90000;
+static uint32_t lastActiveMs = 0;
 
 uint32_t currentEpoch(uint32_t nowMs) {
   if (!epochSyncedThisBoot) return 0;
@@ -365,6 +368,7 @@ void trackQuest(wp_growth::QuestId id, uint8_t amount = 1, bool useMax = false) 
 }
 
 void flushAllSaves(uint32_t now, bool force) {
+  if (storageReadOnly) return;
   if (!force && saveRetryAfterMs && static_cast<int32_t>(now - saveRetryAfterMs) < 0) return;
   const bool needStorage = storage.shouldFlush(now, force);
   if (!needStorage && !v35Dirty && !g35Dirty && !gp3Dirty && !r37Dirty) return;
@@ -397,8 +401,12 @@ void flushAllSaves(uint32_t now, bool force) {
   saveRetryAfterMs = (gp3Dirty || v35Dirty || g35Dirty) ? now + 15000 : 0;
 }
 
+bool hasDirtySaves() {
+  return storage.dirtyCount > 0 || gp3Dirty || v35Dirty || g35Dirty || r37Dirty;
+}
+
 void flushDirtySaves(uint32_t now) {
-  if (storage.dirtyCount > 0 || gp3Dirty || v35Dirty || g35Dirty || r37Dirty) flushAllSaves(now, true);
+  if (hasDirtySaves()) flushAllSaves(now, true);
 }
 
 void prepareRewardDay() {
@@ -536,6 +544,7 @@ bool lightTouchHomeActive() {
 void handleLightTouchSample(int darkness, uint32_t now) {
   const auto event = lightTouch.update(sensorLight, darkness, now, lightSampleSeq);
   if (event == LIGHT_TOUCH_NONE) return;
+  lastActiveMs = now;
 
   const bool egg = engine.pet.stage == 0;
   const bool coolingDown = beforeDeadline(now, lightFeedbackUntil);
@@ -631,13 +640,13 @@ struct MultiScreen {
   uint8_t   myScore = 0, peerScore = 0;
   bool      invitePending = false;
   uint32_t  inviteSentAt = 0;
-  uint16_t  myAnswerMs = UINT16_MAX, peerAnswerMs = UINT16_MAX;
+  wp_duel::RoundScore roundScores[wp_duel::ROUND_COUNT];
   bool      builtInDuel = false;
+  bool      duelScored = false;
   uint8_t   fishEarned = 0;
   char      notice[36] = "正在搜索附近掌机...";
 };
 static MultiScreen ms;
-static constexpr uint16_t DUEL_ANSWER_MS = 8000;
 static constexpr uint16_t DUEL_SETTLE_MS = 850;
 
 // Evolution celebration
@@ -647,6 +656,9 @@ static uint32_t evolveStartMs = 0;
 static bool     cardFlipped = false;
 
 // ---------------- Cross-Layout Question Builder ----------------
+static constexpr const char* LIST_QUIZ_HINT = "上下选 A确认 左不会";
+static constexpr const char* CROSS_QUIZ_HINT = "方向选 A不会 B退";
+
 void buildCrossQuestionForWord(uint16_t wordIdx, QuestionType qType, uint32_t (*rngFn)(), uint32_t now,
                                bool builtInOnly = false) {
   const auto getWord = [builtInOnly](uint16_t idx, VocabView& word) {
@@ -663,7 +675,6 @@ void buildCrossQuestionForWord(uint16_t wordIdx, QuestionType qType, uint32_t (*
   qv.monsterTamed = false;
   qv.listCursor = 0;
   qv.questionShownAt = now;
-  strncpy(qv.statusMsg, "方向选 A不会 B退", sizeof(qv.statusMsg) - 1);
   qv.statusCol = Col::WARM_GRAY;
 
   uint16_t widths[4] = {0, 0, 0, 0};
@@ -710,11 +721,18 @@ void buildCrossQuestionForWord(uint16_t wordIdx, QuestionType qType, uint32_t (*
     for (int i = 0; i < 4; ++i) widths[i] = 12;
     assignCrossSlots(widths, 0, rngFn, qv.slotToOpt, qv.correctSlot, qv.fallbackList, 72);
   }
+  snprintf(qv.statusMsg, sizeof(qv.statusMsg), "%s", qv.fallbackList ? LIST_QUIZ_HINT : CROSS_QUIZ_HINT);
   input.lockCross(now, 250);
 }
 
+SummaryActionState computeSummaryActions();
+static SummaryActionState cachedSummaryActions;
+static uint16_t cachedSummaryDay = 0;
+
 void enterSummary(uint32_t now) {
   summaryStartMs = now;
+  cachedSummaryActions = computeSummaryActions();
+  cachedSummaryDay = engine.day.studyDay;
   curScreen = SCR_SUMMARY;
 }
 
@@ -740,17 +758,22 @@ void prepareCurrentQuestion(uint32_t now) {
 }
 
 // ---------------- Companion Protocol Hooks (WebSerial + SoftAP) ----------------
-bool switchActivePack(uint8_t packId, uint32_t now) {
+bool switchActivePack(uint8_t packId, uint32_t now, bool replacingPack) {
+  if (storageReadOnly) return false;
   // Persist current book's progress to its own /state/p<old>.bin before switching!
   flushDirtySaves(now);
-  if (storage.dirtyCount) return false;
+  if (hasDirtySaves()) return false;
   updateActiveSlotBoxes();
+  const uint8_t oldPack = vocab.activePackId;
+  const uint16_t oldCount = vocab.wordCount;
+  const uint32_t oldCrc = vocab.packCrc;
 
   if (packId == 0) {
     vocab.useBuiltIn();
   } else {
     if (!vocab.loadFromLittleFS(packId)) return false;
   }
+  if (vocab.activePackId == oldPack && vocab.wordCount == oldCount && vocab.packCrc == oldCrc) return true;
 
   PetSaveV2 keepPet = engine.pet;
   DaySaveV2 keepDay = engine.day;
@@ -758,8 +781,18 @@ bool switchActivePack(uint8_t packId, uint32_t now) {
   CfgSaveV2 keepCfg = engine.cfg;
   keepCfg.activePack = vocab.activePackId;
 
-  if (!storage.load(engine, vocab.wordCount, vocab.packCrc, now, vocab.activePackId)) {
-    engine.reset(vocab.wordCount);
+  const LoadStatus status = storage.loadPackWords(engine, vocab.wordCount, vocab.packCrc,
+                                                  vocab.activePackId, replacingPack);
+  if (status == LOAD_OOM || status == LOAD_CORRUPT) {
+    if (oldPack == 0) {
+      vocab.useBuiltIn();
+    } else if (!vocab.loadFromLittleFS(oldPack) || vocab.wordCount != oldCount || vocab.packCrc != oldCrc) {
+      storageReadOnly = true;
+      vocab.useBuiltIn();
+      engine.reset(vocab.wordCount);
+      curScreen = SCR_HOME;
+    }
+    return false;
   }
   // Always keep latest global pet/day/stat/cfg across book switches while retaining per-slot words!
   engine.pet = keepPet;
@@ -788,7 +821,7 @@ bool cycleInstalledPack(uint32_t now) {
     uint8_t cand = (vocab.activePackId + step) % 4;
     if (cand == vocab.activePackId) return false;
     if (cand == 0 || vocab.hasCustomPack(cand)) {
-      return switchActivePack(cand, now);
+      return switchActivePack(cand, now, false);
     }
   }
   return false;
@@ -883,11 +916,11 @@ void hookOnSyncTime(void*, uint32_t epoch, int16_t tzMin) {
 }
 
 bool hookOnSelectPack(void*, uint8_t packId) {
-  return switchActivePack(packId, millis());
+  return switchActivePack(packId, millis(), false);
 }
 
 bool hookOnPackReady(void*, uint8_t packId, const char*) {
-  bool ok = switchActivePack(packId, millis());
+  bool ok = switchActivePack(packId, millis(), true);
   if (ok) {
     sfx.playChest();
     setSpeech("新词书导入成功!", 3500);
@@ -896,9 +929,9 @@ bool hookOnPackReady(void*, uint8_t packId, const char*) {
 }
 
 bool hookOnDeletePack(void*, uint8_t packId) {
-  if (packId == 0 || packId > 3) return false;
+  if (storageReadOnly || packId == 0 || packId > 3) return false;
   const uint32_t now = millis();
-  if (engine.cfg.activePack == packId && !switchActivePack(0, now)) return false;
+  if (engine.cfg.activePack == packId && !switchActivePack(0, now, false)) return false;
   if (!vocab.deleteCustomPack(packId)) return false;
   shelf[packId] = {};
   updateSlotStats(packId, 0);
@@ -908,12 +941,17 @@ bool hookOnDeletePack(void*, uint8_t packId) {
 }
 
 void hookStreamCsv(void*, Print& out) {
-  out.print("en,pos,cnShort,box,lapses,dueDay\n");
+  out.print("en,pos,cnShort,box,lapses,dueDay\r\n");
   VocabView w{};
   for (uint16_t i = 0; i < vocab.wordCount; ++i) {
     vocab.getWord(i, w);
     const WordState& ws = engine.words[i];
-    out.printf("%s,%s,%s,%u,%u,%u\n", w.en, w.pos, w.cnShort, ws.box, ws.lapses, ws.dueDay);
+    writeCsvField(out, w.en);
+    out.write(',');
+    writeCsvField(out, w.pos);
+    out.write(',');
+    writeCsvField(out, w.cnShort);
+    out.printf(",%u,%u,%u\r\n", ws.box, ws.lapses, ws.dueDay);
   }
 }
 
@@ -928,9 +966,16 @@ size_t hookExportBackup(void*, uint8_t* out, size_t capacity) {
 }
 
 bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
+  if (storageReadOnly) return false;
   bool hasExtension = false;
   if (!wp_backup::deserializeBackup(data, size, vocab.wordCount, vocab.packCrc,
                                     engine, gp3.save, dayLog, &gp3.v35, &g35, &hasExtension, &r37, DayLogRing::replaceArchive)) {
+    uint32_t packCrc;
+    uint16_t wordCount;
+    if (wp_backup::inspectHeader(data, size, packCrc, wordCount) &&
+        (packCrc != vocab.packCrc || wordCount != vocab.wordCount)) {
+      setSpeech("请先切换对应词书", 3500);
+    }
     return false;
   }
   const uint32_t now = millis();
@@ -947,8 +992,10 @@ bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
   dailySummaryDay = 0;
   postBoxContinue = POST_BOX_NONE;
   boxPlaying = false;
+  storage.markDirty();
   curScreen = SCR_HOME;
   flushAllSaves(now, true);
+  if (hasDirtySaves()) return false;
   sfx.playChest();
   setSpeech("存档已还原喵!", 3500);
   return true;
@@ -976,7 +1023,7 @@ uint8_t currentEggProgress() {
   return wp_growth::eggProgress(g35, learned);
 }
 
-void beginRoundGrowth(bool daily) {
+void beginRoundGrowth(bool daily, bool consumeSnackBuff) {
   roundStartGp = g35.gp;
   roundStartEgg = currentEggProgress();
   summaryStage = engine.pet.stage;
@@ -985,7 +1032,8 @@ void beginRoundGrowth(bool daily) {
   roundBuff = {};
   treasureTargets = {};
   if (daily) {
-    if (g35.snackCombo || (r37.flags & (wp_rewards::MILK_SHIELD_PENDING | wp_rewards::CAKE_BUFF_PENDING))) {
+    if (consumeSnackBuff &&
+        (g35.snackCombo || (r37.flags & (wp_rewards::MILK_SHIELD_PENDING | wp_rewards::CAKE_BUFF_PENDING)))) {
       roundBuff = wp_rewards::consumeSnack(r37, g35, engine);
       g35Dirty = r37Dirty = true;
       storage.markDirty();
@@ -995,7 +1043,7 @@ void beginRoundGrowth(bool daily) {
   qv.shownCombo = engine.combo();
 }
 
-bool beginDailyExpedition(uint32_t now) {
+bool beginDailyExpedition(uint32_t now, bool consumeSnackBuff) {
   prepareRewardDay();
   if (engine.pet.flags & PET_FLAG_IN_BOX) {
     if (rescue.start(engine)) {
@@ -1008,7 +1056,7 @@ bool beginDailyExpedition(uint32_t now) {
   if (n == 0) { setSpeech("今天词都学完啦!", 2500); return false; }
   summaryWasDaily = true;
   summaryWrongOnly = false;
-  beginRoundGrowth(true);
+  beginRoundGrowth(true, consumeSnackBuff);
   if (r37Dirty) flushDirtySaves(now);
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
@@ -1024,13 +1072,13 @@ bool beginFreePractice(bool wrongOnly, uint32_t now) {
   }
   summaryWasDaily = false;
   summaryWrongOnly = wrongOnly;
-  beginRoundGrowth(false);
+  beginRoundGrowth(false, false);
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
   return true;
 }
 
-SummaryActionState currentSummaryActions() {
+SummaryActionState computeSummaryActions() {
   SummaryActionState state;
   state.wasDaily = summaryWasDaily;
   state.wrongOnly = summaryWrongOnly;
@@ -1051,9 +1099,18 @@ SummaryActionState currentSummaryActions() {
   return state;
 }
 
+const SummaryActionState& currentSummaryActions() {
+  if (cachedSummaryDay != engine.day.studyDay) {
+    cachedSummaryActions = computeSummaryActions();
+    cachedSummaryDay = engine.day.studyDay;
+  }
+  return cachedSummaryActions;
+}
+
 void startSummaryContinuation(uint8_t next, uint32_t now) {
-  const bool started = next == POST_BOX_DAILY ? beginDailyExpedition(now)
-                                              : beginFreePractice(summaryWrongOnly, now);
+  const bool started = next == POST_BOX_DAILY
+      ? beginDailyExpedition(now, summaryConsumesSnackBuff(currentSummaryActions().continueKind()))
+      : beginFreePractice(summaryWrongOnly, now);
   if (!started) returnHomeFromExpedition(now);
 }
 
@@ -1132,7 +1189,6 @@ void beginMultiplayer(uint32_t now) {
 }
 
 void buildDuelQuestion(uint32_t now) {
-  ms.myAnswerMs = ms.peerAnswerMs = UINT16_MAX;
   const uint16_t count = ms.builtInDuel ? VOCAB_COUNT : vocab.wordCount;
   const uint16_t wordIdx = duelRng() % count;
   buildCrossQuestionForWord(wordIdx, Q_EN_TO_CN, duelRng, now, ms.builtInDuel);
@@ -1144,23 +1200,27 @@ void startDuelWithSeed(uint32_t seed, uint32_t packCrc, uint32_t now) {
   ms.round = 0;
   ms.myScore = 0;
   ms.peerScore = 0;
+  for (auto& score : ms.roundScores) score = {};
   ms.invitePending = false;
   ms.builtInDuel = packCrc != vocab.packCrc;
   ms.fishEarned = 0;
+  ms.duelScored = false;
   duelPrngState = seed ? seed : 1;
   buildDuelQuestion(now);
   sfx.playBoot();
 }
 
 void nextDuelRound(uint32_t now) {
-  if (ms.myAnswerMs != UINT16_MAX || ms.peerAnswerMs != UINT16_MAX) {
-    if (ms.myAnswerMs < ms.peerAnswerMs ||
-        (ms.myAnswerMs == ms.peerAnswerMs && multi.localWinsTie())) ++ms.myScore;
+  const auto& score = ms.roundScores[ms.round];
+  if (score.localAnswer != wp_duel::NO_SCORE || score.peerAnswer != wp_duel::NO_SCORE) {
+    if (score.localAnswer < score.peerAnswer ||
+        (score.localAnswer == score.peerAnswer && multi.localWinsTie())) ++ms.myScore;
     else ++ms.peerScore;
   }
   ms.round++;
-  if (ms.round >= 5) {
+  if (ms.round >= wp_duel::ROUND_COUNT) {
     ms.mode = MULTI_DUEL_RESULT;
+    ms.duelScored = true;
     if (ms.myScore > ms.peerScore) {
       ms.fishEarned = grantMiniFish(3);
       sfx.playChest();
@@ -1516,14 +1576,15 @@ void renderHome(uint32_t now) {
 
   drawPetRoom(16, 82, now);
 
-  if (speechText[0]) {
-    int tw = disp.measureUtf8(speechText);
+  const char* homeMessage = storageReadOnly ? "读档异常,只读保护" : speechText;
+  if (homeMessage[0]) {
+    int tw = disp.measureUtf8(homeMessage);
     int bw = min(152, tw + 10);
     int bx = (SCREEN_W - bw) / 2;
     disp.fillRoundRect(bx, 18, bw, 16, Col::CREAM);
     disp.roundRect(bx, 18, bw, 16, Col::DARK_TEXT);
     disp.fillRect(78, 33, 4, 3, Col::CREAM);
-    disp.drawText(bx + (bw - tw) / 2, 20, speechText, Col::DARK_TEXT);
+    disp.drawText(bx + (bw - tw) / 2, 20, homeMessage, storageReadOnly ? Col::RED : Col::DARK_TEXT);
   }
 
   if (engine.pet.flags & PET_FLAG_IN_BOX) {
@@ -1651,7 +1712,8 @@ void renderQuiz(uint32_t now) {
 
   drawCrossAnswerCards(now);
   juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, feverActive, feverPct,
-                          qv.exitRequested ? "再按B退出远征" : qv.statusMsg,
+                          qv.exitRequested ? "再按B退出远征" :
+                              (qv.answered ? qv.statusMsg : (qv.fallbackList ? LIST_QUIZ_HINT : CROSS_QUIZ_HINT)),
                           qv.exitRequested ? Col::YELLOW : qv.statusCol);
   if (!engine.pet.stage) {
     disp.fillRect(11, 113, 24, 13, Col::PANEL_CARD);
@@ -2106,13 +2168,15 @@ void renderWifi(uint32_t now) {
   disp.fillRoundRect(6, 20, 148, 86, Col::PANEL_CARD);
   disp.roundRect(6, 20, 148, 86, Col::CYAN);
   disp.drawText(12, 24, "手机连热点:", Col::WARM_GRAY);
-  disp.drawAsciiStr(12, 40, wifiPortal.ssid(), Col::YELLOW, 1);
-  disp.drawText(12, 54, "浏览器打开:", Col::WARM_GRAY);
-  disp.drawAsciiStr(12, 70, "http://192.168.4.1", Col::GREEN, 1);
+  disp.drawAsciiStr(12, 39, wifiPortal.ssid(), Col::YELLOW, 1);
+  char password[24];
+  snprintf(password, sizeof(password), "密码: %s", wifiPortal.password());
+  disp.drawText(12, 52, password, Col::YELLOW);
+  disp.drawAsciiStr(12, 69, "http://192.168.4.1", Col::GREEN, 1);
 
   char cli[28];
   snprintf(cli, sizeof(cli), "已连接设备: %d", wifiPortal.clientCount());
-  disp.drawText(12, 86, cli, Col::CREAM);
+  disp.drawText(12, 86, beforeDeadline(now, speechUntil) ? speechText : cli, Col::CREAM);
 
   disp.drawTextCentered(112, "按B关闭热点返回", Col::ORANGE);
 }
@@ -2138,7 +2202,7 @@ void renderMulti(uint32_t now) {
   } else if (ms.mode == MULTI_DUEL) {
     disp.fillRect(0, 0, SCREEN_W, 11, Col::PANEL_CARD);
     const uint32_t elapsed = now - qv.questionShownAt;
-    const uint32_t seconds = elapsed >= DUEL_ANSWER_MS ? 0 : (DUEL_ANSWER_MS - elapsed + 999) / 1000;
+    const uint32_t seconds = elapsed >= wp_duel::ANSWER_MS ? 0 : (wp_duel::ANSWER_MS - elapsed + 999) / 1000;
     char hdr[40];
     snprintf(hdr, sizeof(hdr), "%u/5 我:%u 友:%u %lus", ms.round + 1, ms.myScore, ms.peerScore,
              static_cast<unsigned long>(seconds));
@@ -2150,13 +2214,17 @@ void renderMulti(uint32_t now) {
     juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, false, (ms.round + 1) * 20, qv.statusMsg, qv.statusCol);
   } else {
     disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
-    disp.drawTextCentered(2, ms.myScore > ms.peerScore ? "抢答胜利!" :
-        (ms.myScore == ms.peerScore ? "抢答平局" : "再接再厉!"), Col::YELLOW);
-    char sc[28];
-    snprintf(sc, sizeof(sc), "最终比分  %u : %u", ms.myScore, ms.peerScore);
-    disp.drawTextCentered(54, sc, Col::CYAN);
-    snprintf(sc, sizeof(sc), "奖励鱼干: +%u", ms.fishEarned);
-    disp.drawTextCentered(74, sc, Col::GREEN);
+    if (ms.duelScored) {
+      disp.drawTextCentered(2, ms.myScore > ms.peerScore ? "抢答胜利!" :
+          (ms.myScore == ms.peerScore ? "抢答平局" : "再接再厉!"), Col::YELLOW);
+      char sc[28];
+      snprintf(sc, sizeof(sc), "最终比分  %u : %u", ms.myScore, ms.peerScore);
+      disp.drawTextCentered(54, sc, Col::CYAN);
+      snprintf(sc, sizeof(sc), "奖励鱼干: +%u", ms.fishEarned);
+      disp.drawTextCentered(74, sc, Col::GREEN);
+    } else {
+      disp.drawTextCentered(54, "连接中断,本局未计分", Col::YELLOW);
+    }
     disp.drawTextCentered(104, "按A回大厅  B退出", Col::CREAM);
   }
 }
@@ -2223,14 +2291,14 @@ void handleHome(uint32_t now) {
   if (input.justPressed(BTN_DOWN)) petKitty(now);
   if (input.justPressed(BTN_A)) {
     sfx.playSelect();
-    if (homeTab == 0) beginDailyExpedition(now);
+    if (homeTab == 0) beginDailyExpedition(now, true);
     else if (homeTab == 1) { engine.startFlashcardDeck(vocab.wordCount, wpRng); cardFlipped = false; curScreen = SCR_CARD; }
     else if (homeTab == 2) { prepareRewardDay(); curScreen = SCR_SHOP; shopIdx = 0; }
     else { curScreen = SCR_STATS; statsPage = 2; trackQuest(wp_growth::CODEX); }
     return;
   }
 
-  if (now - input.lastAnyInputMs >= SCREENSAVER_IDLE_MS) {
+  if (now - lastActiveMs >= SCREENSAVER_IDLE_MS) {
     enterScreensaver(now);
     return;
   }
@@ -2410,7 +2478,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
       static_cast<uint8_t>(min<uint16_t>(255, engine.summary.newLearned)),
       static_cast<uint8_t>(min<uint16_t>(255, engine.summary.promoted))
     };
-    dayLog.appendToFile(logE);
+    if (!storageReadOnly) dayLog.appendToFile(logE);
   }
   flushAllSaves(now, engine.expeditionFinished || chestResolved);
 }
@@ -2449,7 +2517,8 @@ void handleQuiz(uint32_t now) {
   } else {
     if (input.justPressed(BTN_UP))   { qv.listCursor = (qv.listCursor + 3) % 4; sfx.playMove(); }
     if (input.justPressed(BTN_DOWN)) { qv.listCursor = (qv.listCursor + 1) % 4; sfx.playMove(); }
-    if (pressedA) applyQuizChoice(static_cast<uint8_t>(qv.listCursor), false, now);
+    if (input.justPressed(BTN_LEFT)) applyQuizChoice(qv.correctSlot, true, now);
+    else if (pressedA) applyQuizChoice(static_cast<uint8_t>(qv.listCursor), false, now);
   }
 }
 
@@ -2786,6 +2855,10 @@ void handleStats(uint32_t now) {
   }
 
   if (menuIdx == MENU_CNT - 1 && input.isDown(BTN_A) && input.heldMs(BTN_A, now) >= 1500) {
+    if (storageReadOnly) {
+      curScreen = SCR_HOME;
+      return;
+    }
     engine.reset(vocab.wordCount);
     engine.cfg.activePack = vocab.activePackId;
     gp3.save = {};
@@ -2804,10 +2877,11 @@ void handleStats(uint32_t now) {
     lightNight.reset();
     updateActiveSlotBoxes();
     gp3Dirty = true;
+    storage.markDirty();
     sfx.enabled = true;
     flushAllSaves(now, true);
     sfx.playBack();
-    setSpeech("已重置存档!", 2500);
+    if (!hasDirtySaves()) setSpeech("已重置存档!", 2500);
     curScreen = SCR_HOME;
   }
 }
@@ -2867,13 +2941,19 @@ void handleMulti(uint32_t now) {
     } else if (ev.packet.type == PKT_DUEL_ACCEPT && ms.mode == MULTI_LOBBY &&
                ms.invitePending && ev.packet.duelSeed == ms.seed) {
       startDuelWithSeed(ev.packet.duelSeed, ev.packet.packCrc, now);
-    } else if (ev.packet.type == PKT_DUEL_ROUND_WIN && ms.mode == MULTI_DUEL &&
-               ev.packet.duelSeed == ms.seed && ev.packet.roundIdx == ms.round &&
-               ev.packet.answerMs < DUEL_ANSWER_MS) {
-      ms.peerAnswerMs = min(ms.peerAnswerMs, uint16_t{ev.packet.answerMs});
-      if (ms.myAnswerMs == UINT16_MAX) {
-        snprintf(qv.statusMsg, sizeof(qv.statusMsg), "对手已答对!");
-        qv.statusCol = Col::ORANGE;
+    } else if ((ev.packet.type == PKT_DUEL_SCORE || ev.packet.type == MSG_SCORE_ACK) &&
+               (ms.mode == MULTI_DUEL || (ms.mode == MULTI_DUEL_RESULT && ms.duelScored)) &&
+               ev.packet.duelSeed == ms.seed) {
+      auto& score = ms.roundScores[ev.packet.roundIdx];
+      if (ev.packet.type == MSG_SCORE_ACK) {
+        score.acknowledge(ev.packet.answerMs);
+      } else if (score.receive(ev.packet.answerMs)) {
+        multi.sendDuelScore(ev.packet.roundIdx, ev.packet.answerMs, true);
+        if (ms.mode == MULTI_DUEL && ev.packet.roundIdx == ms.round &&
+            !qv.answered && score.peerAnswer != wp_duel::NO_SCORE) {
+          snprintf(qv.statusMsg, sizeof(qv.statusMsg), "对手已答对!");
+          qv.statusCol = Col::ORANGE;
+        }
       }
     } else if (ev.packet.type == PKT_VISIT_GIFT) {
       friendActive = true;
@@ -2910,19 +2990,32 @@ void handleMulti(uint32_t now) {
     }
   } else if (ms.mode == MULTI_DUEL) {
     const uint32_t elapsed = now - qv.questionShownAt;
-    if (elapsed >= DUEL_ANSWER_MS + DUEL_SETTLE_MS) {
+    auto& score = ms.roundScores[ms.round];
+    const auto status = score.status(now, multi.lastPeerMessageMs(), elapsed);
+    if (status == wp_duel::INTERRUPTED) {
+      ms.mode = MULTI_DUEL_RESULT;
+      sfx.playBack();
+      return;
+    }
+    if (elapsed >= wp_duel::ANSWER_MS + DUEL_SETTLE_MS && status == wp_duel::CONFIRMED) {
       nextDuelRound(now);
       return;
     }
-    if (qv.answered || elapsed >= DUEL_ANSWER_MS) return;
+    if (!score.localSent && elapsed >= wp_duel::ANSWER_MS) {
+      score.send(wp_duel::NO_SCORE, now);
+      multi.sendDuelScore(ms.round, score.localAnswer);
+    } else if (score.retryDue(now)) {
+      multi.sendDuelScore(ms.round, score.localAnswer);
+    }
+    if (qv.answered || elapsed >= wp_duel::ANSWER_MS) return;
     bool wobble = false;
     int8_t dir = pollQuizSlot(now, wobble);
     if (dir >= 0 && dir < 4) {
       qv.answered = true; qv.chosenSlot = dir; qv.answeredAt = now;
       if (dir == qv.correctSlot) {
-        ms.myAnswerMs = elapsed;
         qv.wasCorrect = true;
-        multi.sendDuelRoundWin(ms.round, ms.myAnswerMs);
+        score.send(static_cast<uint16_t>(elapsed), now);
+        multi.sendDuelScore(ms.round, score.localAnswer);
         snprintf(qv.statusMsg, sizeof(qv.statusMsg), "答对! 等待结算");
         qv.statusCol = Col::GREEN;
         sfx.playSelect();
@@ -3019,25 +3112,36 @@ void setup() {
   WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
   Serial.println("\n[WordPet v3.7] Booting Xueersi XiaoMiao ESP32...");
 
-  input.begin(millis());
+  lastActiveMs = millis();
+  input.begin(lastActiveMs);
   initSensors();
   sfx.begin();
   disp.begin();
 
   // Mount LittleFS and load whichever vocab pack (0..3) was persisted in NVS BEFORE loading word states!
   storage.begin();
-  const uint8_t savedPack = storage.savedActivePack();
-  if (savedPack >= 1 && savedPack <= 3 && vocab.hasCustomPack(savedPack) && vocab.loadFromLittleFS(savedPack)) {
-    // Loaded persisted custom pack cleanly!
-  } else {
-    vocab.useBuiltIn();
+  const uint8_t savedPack = storage.savedActivePack(false);
+  bool cacheReleased = false;
+  const auto loadBootPack = [&](uint8_t pack) {
+    if (pack == 0) vocab.useBuiltIn();
+    else if (!vocab.loadFromLittleFS(pack)) return LOAD_CORRUPT;
+    LoadStatus status = storage.load(engine, vocab.wordCount, vocab.packCrc, millis(), pack);
+    if (status == LOAD_OOM) {
+      cacheReleased |= vocab.releaseRamCacheForRadio();
+      status = storage.load(engine, vocab.wordCount, vocab.packCrc, millis(), pack);
+    }
+    return status;
+  };
+  LoadStatus loadStatus = loadBootPack(savedPack);
+  if (loadStatus == LOAD_CORRUPT) {
+    const uint8_t previousPack = storage.savedActivePack(true);
+    if (previousPack <= 3 && previousPack != savedPack) loadStatus = loadBootPack(previousPack);
   }
-
-  bool loaded = storage.load(engine, vocab.wordCount, vocab.packCrc, millis(), vocab.activePackId);
-  if (!loaded) {
+  if (loadStatus == LOAD_OOM || loadStatus == LOAD_CORRUPT) {
+    storageReadOnly = true;
+    Serial.println("[WordPet] WARN: save load failed, storage is read-only");
     engine.reset(vocab.wordCount);
     engine.cfg.activePack = vocab.activePackId;
-    storage.flush(engine, vocab.packCrc, millis(), true);
   }
   gp3.load();
   gp3.loadV35();
@@ -3066,6 +3170,7 @@ void setup() {
   }
   updateRewardUnlocks();
   flushDirtySaves(millis());
+  if (cacheReleased) vocab.reloadRamCacheAfterRadio();
   sfx.enabled = (engine.cfg.sound != 0);
   initCompanionHooks();
 
@@ -3160,7 +3265,9 @@ void endRadioIfExited(ScreenId previous) {
 void loop() {
   static uint32_t lastFrameMs = 0;
   uint32_t now = millis();
+  const uint32_t previousInputMs = input.lastAnyInputMs;
   input.update(now);
+  if (input.lastAnyInputMs != previousInputMs) lastActiveMs = now;
   sfx.update();
   const ScreenId beforeSerial = curScreen;
   companion.pollSerial(Serial);

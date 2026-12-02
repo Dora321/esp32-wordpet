@@ -33,6 +33,10 @@ struct SummaryActionState {
   }
 };
 
+inline bool summaryConsumesSnackBuff(SummaryContinueKind kind) {
+  return kind == CONT_DAILY_REMAINING;
+}
+
 inline void formatContinueLabel(const SummaryActionState& state, char* out, size_t cap) {
   if (!cap) return;
   const char* label = "";

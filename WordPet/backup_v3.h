@@ -148,12 +148,8 @@ inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3&
   return total;
 }
 
-inline bool deserializeBackup(const uint8_t* data, size_t size,
-                              uint16_t currentWordCount, uint32_t currentPackCrc,
-                              WordPetEngine& engine, GameplaySaveV3& v3, DayLogRing& logs,
-                              GameplaySaveV35* v35 = nullptr, GrowthSaveV36* growth = nullptr,
-                              bool* hasExtension = nullptr, RewardSaveV37* rewards = nullptr,
-                              bool (*persistLogs)(const uint8_t*, size_t) = nullptr) {
+inline bool inspectHeader(const uint8_t* data, size_t size,
+                          uint32_t& outPackCrc, uint16_t& outWordCount) {
   using namespace wp_storage_detail;
   if (!data || size < HEADER_BYTES + FIXED_PAYLOAD_BYTES) return false;
   const bool rewardExtension = std::memcmp(data, "WPB3", 4) == 0;
@@ -177,27 +173,49 @@ inline bool deserializeBackup(const uint8_t* data, size_t size,
     if (!wp_rewards::validSave(restoredRewards)) return false;
   }
   GrowthSaveV36 restoredGrowth;
-  const uint8_t* v35Block = nullptr;
   if (extended) {
     const uint8_t* ext = rewardBlock - EXTENSION_BYTES;
     if (ext[0] != EXTENSION_VER || readLe16(ext + 1) != EXTENSION_BYTES - EXTENSION_HEADER_BYTES) return false;
-    v35Block = ext + EXTENSION_HEADER_BYTES;
+    const uint8_t* v35Block = ext + EXTENSION_HEADER_BYTES;
     std::memcpy(&restoredGrowth, v35Block + sizeof(GameplaySaveV35), sizeof(restoredGrowth));
     if (v35Block[0] != 1 || !wp_growth::validSave(restoredGrowth)) return false;
   }
+  outPackCrc = packCrc;
+  outWordCount = wordCount;
+  return true;
+}
 
+inline bool deserializeBackup(const uint8_t* data, size_t size,
+                              uint16_t currentWordCount, uint32_t currentPackCrc,
+                              WordPetEngine& engine, GameplaySaveV3& v3, DayLogRing& logs,
+                              GameplaySaveV35* v35 = nullptr, GrowthSaveV36* growth = nullptr,
+                              bool* hasExtension = nullptr, RewardSaveV37* rewards = nullptr,
+                              bool (*persistLogs)(const uint8_t*, size_t) = nullptr) {
+  using namespace wp_storage_detail;
+  uint32_t packCrc;
+  uint16_t wordCount;
+  if (!inspectHeader(data, size, packCrc, wordCount) ||
+      packCrc != currentPackCrc || wordCount != currentWordCount) return false;
+  const bool rewardExtension = data[3] == '3';
+  const bool extended = data[3] != '1';
+  const uint16_t logCount = readLe16(data + 10);
   const uint8_t* logBlock = data + backupSize(wordCount, 0);
   const size_t logBytes = logCount * DayLogRing::RECORD_BYTES;
   if (persistLogs && !persistLogs(logBlock, logBytes)) return false;
-  if (extended && v35) std::memcpy(v35, v35Block, sizeof(*v35));
-  if (growth) *growth = restoredGrowth;
+  if (extended) {
+    const uint8_t* v35Block = data + size - (rewardExtension ? REWARD_EXTENSION_BYTES : 0) -
+                             EXTENSION_BYTES + EXTENSION_HEADER_BYTES;
+    if (v35) std::memcpy(v35, v35Block, sizeof(*v35));
+    if (growth) std::memcpy(growth, v35Block + sizeof(GameplaySaveV35), sizeof(*growth));
+  } else if (growth) {
+    *growth = GrowthSaveV36{};
+  }
   if (hasExtension) *hasExtension = extended;
-  if (rewardExtension && rewards) *rewards = restoredRewards;
+  if (rewardExtension && rewards) std::memcpy(rewards, data + size - sizeof(*rewards), sizeof(*rewards));
 
   // All header + full payload CRC32 checks passed above; apply directly in-place
   // (avoids allocating a ~15KB WordPetEngine temporary on ESP32's 8KB loopTask stack!).
   const uint8_t* p = data + HEADER_BYTES;
-  const uint8_t keepActivePack = engine.cfg.activePack;
   engine.reset(currentWordCount);
 
   // 1. PetSaveV2
@@ -251,21 +269,15 @@ inline bool deserializeBackup(const uint8_t* data, size_t size,
   engine.newStudiedToday     = *p++;
   engine.earlyCorrectCounter = *p++;
 
-  // 7. WordStates (apply directly if same pack CRC & count; else preserve pet/day/stat/deco safely!)
-  const bool packMatches = (wordCount == currentWordCount && packCrc == currentPackCrc);
+  // 7. WordStates (the pack CRC and count have been verified before any mutation).
   for (uint16_t i = 0; i < wordCount; ++i) {
     const uint16_t due = readLe16(p); p += 2;
     const uint8_t bl = *p++;
     const uint8_t hist = *p++;
-    if (packMatches) {
-      engine.words[i].dueDay = due;
-      engine.words[i].box    = bl & 7;
-      engine.words[i].lapses = bl >> 3;
-      engine.words[i].hist   = hist;
-    }
-  }
-  if (!packMatches) {
-    engine.cfg.activePack = keepActivePack;
+    engine.words[i].dueDay = due;
+    engine.words[i].box    = bl & 7;
+    engine.words[i].lapses = bl >> 3;
+    engine.words[i].hist   = hist;
   }
 
   // 8. Retain the newest entries for the on-device recent view.
