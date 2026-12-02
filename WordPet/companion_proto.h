@@ -55,7 +55,7 @@ struct CompanionHooks {
   bool (*onSelectPack)(void* ctx, uint8_t packId) = nullptr;
   bool (*onPackReady)(void* ctx, uint8_t packId, const char* path) = nullptr;
   bool (*onDeletePack)(void* ctx, uint8_t packId) = nullptr;
-  void (*streamCsv)(void* ctx, Print& out) = nullptr;
+  void (*streamCsv)(void* ctx, Print& out, bool includeIpa) = nullptr;
   size_t (*exportBackup)(void* ctx, uint8_t* out, size_t capacity) = nullptr;
   bool (*restoreBackup)(void* ctx, const uint8_t* data, size_t size) = nullptr;
   bool (*getProfile)(void* ctx, CompanionProfile& out) = nullptr;
@@ -339,9 +339,9 @@ public:
     return parseFields(json, length, fields) && isCsv(fields[Fields::CMD]);
   }
 
-  void writeCsv(Print& out) {
+  void writeCsv(Print& out, bool includeIpa = false) {
     if (hooks_.streamCsv) {
-      hooks_.streamCsv(hooks_.userCtx, out);
+      hooks_.streamCsv(hooks_.userCtx, out, includeIpa);
     } else {
       out.print("en,pos,cnShort,box,lapses,dueDay\n");
     }
@@ -485,7 +485,9 @@ private:
     return json && length < LINE_BYTES && fields.parse(json, length);
   }
 
-  static bool isCsv(const Value& cmd) { return cmd.quoted && cmd.matches("EXPORT_CSV"); }
+  static bool isCsv(const Value& cmd) {
+    return cmd.quoted && (cmd.matches("EXPORT_CSV") || cmd.matches("EXPORT_CSV_IPA"));
+  }
 
   void handle(const char* json, size_t length, Print& out, bool serial) {
     Fields fields;
@@ -493,7 +495,7 @@ private:
     const Value& cmd = fields[Fields::CMD];
     if (parsed && isCsv(cmd)) {
       CsvPrint csv(out);
-      writeCsv(csv);
+      writeCsv(csv, cmd.matches("EXPORT_CSV_IPA"));
       csv.finish();
       return;
     }
@@ -501,7 +503,7 @@ private:
     if (!parsed || !cmd.quoted) return error(out, "json");
     if (cmd.matches("PING")) {
       // Existing WebSerial pages require the numeric wire protocol version.
-      out.print("{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.8\",\"caps\":[\"profile\",\"wpb3\",\"weak16\"]}\n");
+      out.print("{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.9\",\"caps\":[\"profile\",\"wpb3\",\"weak16\",\"ipa\"]}\n");
       return;
     }
     if (cmd.matches("INFO")) return writeInfo(out);

@@ -284,12 +284,12 @@
       </article>
       <article class="card">
         <div class="heading"><h2>自制词书</h2></div>
-        <p class="muted">粘贴 4–1000 行 CSV。每行依次填写英文、词性、简短释义和完整释义。含逗号的字段用双引号包住。</p>
+        <p class="muted">粘贴 4–1000 行 CSV 或 TSV。先填英文、词性和简短释义，再填完整释义或 /美式音标/，也可在第五列为完整释义添加音标。含逗号的 CSV 字段用双引号包住。</p>
         <form id="packForm" class="form">
           <label for="packName">词库名称</label>
           <input id="packName" placeholder="我的词库" maxlength="23" required>
-          <label for="packCsv">词条 CSV</label>
-          <textarea id="packCsv" spellcheck="false" required placeholder="en,pos,cnShort,cnFull&#10;apple,n.,苹果,一种水果"></textarea>
+          <label for="packCsv">词条 CSV 或 TSV</label>
+          <textarea id="packCsv" spellcheck="false" required placeholder="apple,n.,苹果,/ˈæpl/"></textarea>
           <div class="actions">
             <button type="submit" class="primary" data-device id="upload" disabled>导入到选中槽位</button>
             <button type="button" id="downloadPack">下载 .wpk</button>
@@ -398,7 +398,7 @@
         ));
       }
 
-      async exportCsv() { return this.fetch("/api/export.csv", {}, 30000, true); }
+      async exportCsv(ipa = false) { return this.fetch("/api/export.csv" + (ipa ? "?ipa=1" : ""), {}, 30000, true); }
 
       async exportBackup() {
         const controller = new AbortController();
@@ -473,7 +473,7 @@
         return checked(await this.exchange(cmd, args, timeout));
       }
 
-      async exportCsv() { return this.exchange("EXPORT_CSV", {}, 30000); }
+      async exportCsv(ipa = false) { return this.exchange(ipa ? "EXPORT_CSV_IPA" : "EXPORT_CSV", {}, 30000); }
 
       async exportBackup() {
         const res = await this.request("BACKUP_EXPORT", {}, 15000);
@@ -551,13 +551,14 @@
       onLine(line) {
         const request = this.pending;
         if (!request) return;
-        if (request.cmd === "EXPORT_CSV") {
+        if (request.cmd === "EXPORT_CSV" || request.cmd === "EXPORT_CSV_IPA") {
           if (line === "END_CSV") {
             if (request.csv) this.settle(null, request.csv.join("\r\n") + "\r\n");
             else this.settle(new LinkError("掌机未返回 CSV 标题。"));
           } else if (request.csv) {
             request.csv.push(line);
-          } else if (/^\uFEFF?en,pos,cnShort,box,lapses,dueDay$/.test(line)) {
+          } else if (line.replace(/^\uFEFF/, "") === "en,pos,cnShort,box,lapses,dueDay" +
+                     (request.cmd === "EXPORT_CSV_IPA" ? ",ipa" : "")) {
             request.csv = [line];
           }
           return;
@@ -686,6 +687,7 @@
           throw new LinkError("掌机协议版本不匹配，请检查固件版本。");
         }
         link.hasProfile = Array.isArray(hello.caps) && hello.caps.includes("profile");
+        link.hasIpa = Array.isArray(hello.caps) && hello.caps.includes("ipa");
         link.modernCsv = link.hasProfile || (hello.fw || hello.proto) === "WordPet-3.8";
         await syncTime(link);
         await refresh(link);
@@ -1060,30 +1062,87 @@
       return (state ^ 0xffffffff) >>> 0;
     }
 
-    function parseCsv(source) {
+    function parseCsv(source, delimiter = ",") {
       const rows = [];
       const csv = source.replace(/^\uFEFF/, "");
-      const token = /(?:[ \t]*"((?:[^"]|"")*)"[ \t]*|([^",\r\n]*))(,|\r\n|\r|\n|$)/gy;
+      const padding = delimiter === "," ? "[ \\t]*" : " *";
+      const token = new RegExp(padding + '"((?:[^"]|"")*)"' + padding +
+        '|([^"' + delimiter + '\\r\\n]*)', "y");
+      const end = new RegExp(delimiter + "|\\r\\n|\\r|\\n|$", "y");
       let line = 1;
       while (token.lastIndex < csv.length) {
         const start = line;
         const fields = [];
-        let match;
+        let separator;
         do {
-          match = token.exec(csv);
+          const match = token.exec(csv);
           if (!match) throw new Error("第 " + line + " 行的 CSV 引号或逗号有误。");
+          end.lastIndex = token.lastIndex;
+          separator = end.exec(csv);
+          if (!separator) throw new Error("第 " + line + " 行的 CSV 引号或分隔符有误。");
+          token.lastIndex = end.lastIndex;
           fields.push(match[1] === undefined ? match[2] : match[1].replace(/""/g, '"'));
-          line += (match[0].match(/\r\n|\r|\n/g) || []).length;
-        } while (match[3] === ",");
+          line += ((match[0] + separator[0]).match(/\r\n|\r|\n/g) || []).length;
+        } while (separator[0] === delimiter);
         if (fields.length > 1 || fields[0].trim()) rows.push({ fields, line: start });
       }
       return rows;
     }
 
+    // Bitmap columns shared with WordPet/ipa_font5x7.h (verified by verify_growth_glyphs.py).
+    const ipaPixels = new Map([
+      ["æ", [56, 68, 124, 84, 88]],
+      ["ð", [48, 72, 74, 73, 62]],
+      ["ŋ", [124, 4, 4, 68, 56]],
+      ["ɑ", [56, 68, 68, 60, 64]],
+      ["ɒ", [60, 64, 68, 68, 56]],
+      ["ɔ", [68, 68, 68, 40, 16]],
+      ["ə", [24, 84, 84, 84, 56]],
+      ["ɚ", [24, 84, 84, 56, 4]],
+      ["ɛ", [40, 84, 84, 68, 68]],
+      ["ɜ", [68, 68, 84, 84, 40]],
+      ["ɝ", [68, 84, 84, 40, 4]],
+      ["ɡ", [24, 36, 100, 100, 60]],
+      ["ɪ", [68, 68, 124, 68, 68]],
+      ["ɫ", [16, 16, 127, 80, 80]],
+      ["ɹ", [48, 64, 64, 32, 124]],
+      ["ʃ", [64, 64, 62, 1, 1]],
+      ["ʊ", [4, 56, 64, 56, 4]],
+      ["ʌ", [96, 24, 4, 24, 96]],
+      ["ʒ", [68, 68, 84, 76, 52]],
+      ["ˈ", [7, 7, 0, 0, 0]],
+      ["ˌ", [112, 112, 0, 0, 0]],
+      ["ː", [34, 54, 0, 0, 0]],
+      ["θ", [62, 73, 73, 73, 62]],
+    ]);
+
+    function normalizeIpa(value, line) {
+      if (!value) return "";
+      const aliases = { "ɫ": "l", "ɹ": "r", "ɡ": "g", "ʼ": "ˈ", "'": "ˈ", ":": "ː",
+                        "ɐ": "ə", "ɾ": "t", "ɨ": "ɪ", "ᵻ": "ɪ", "ɘ": "ə", "ɵ": "ə" };
+      const first = value.split(/[,;，；]/, 1)[0].trim().replace(/^[/\[]+|[/\]]+$/g, "").trim();
+      const ipa = [...first].map(char => aliases[char] ?? char).join("").replace(/ +/g, " ");
+      if (!ipa || encoder.encode(ipa).length > 27 ||
+          [...ipa].some(char => !ipaPixels.has(char) && (!/^[ -~]$/.test(char) || char === "/"))) {
+        throw new Error("第 " + line + " 行的音标含不支持的字符、为空或超过 27 个 UTF-8 字节。");
+      }
+      return ipa;
+    }
+
     function customRows(source) {
-      const rows = parseCsv(source).map(({ fields, line }) => ({ fields: fields.map(value => value.trim()), line }));
-      if (rows[0]?.fields.join(",").toLowerCase() === "en,pos,cnshort,cnfull") rows.shift();
-      return rows;
+      const delimiter = /^[^\S\r\n]*[^\r\n,\t]+\t/m.test(source) ? "\t" : ",";
+      const rows = parseCsv(source, delimiter).map(({ fields, line }) => ({ fields: fields.map(value => value.trim()), line }));
+      const header = rows[0]?.fields.join(",").toLowerCase();
+      if (/^en,pos,cnshort(?:,cnfull)?(?:,ipa)?$/.test(header || "")) rows.shift();
+      return rows.map(({ fields, line }) => {
+        if (fields.length < 3 || fields.length > 5) throw new Error("第 " + line + " 行须填写 3–5 列。");
+        const [en, pos, short, fourth, fifth] = fields;
+        const fourthIsIpa = fields.length === 4 && (header === "en,pos,cnshort,ipa" ||
+          (header !== "en,pos,cnshort,cnfull" && (/^\/.+\/$|^\[.+\]$/.test(fourth) ||
+          [...fourth].some(char => ipaPixels.has(char) || "ʼɐɾɨᵻɘɵ".includes(char)))));
+        const ipa = normalizeIpa(fourthIsIpa ? fourth : fifth, line);
+        return { fields: [en, pos, short, (fourthIsIpa ? short : fourth) ?? short], line, ipa };
+      });
     }
 
     const posIds = new Map([["n.", 0], ["v.", 1], ["adj.", 2], ["adv.", 3]]);
@@ -1108,8 +1167,8 @@
     }
 
     function previewRows(source) {
-      return customRows(source).map(({ fields, line }) => ({
-        fields, line, en: fields[0], posId: posIds.get(fields[1]?.toLowerCase()) ?? 4
+      return customRows(source).map(({ fields, line, ipa }) => ({
+        fields, line, ipa, en: fields[0], posId: posIds.get(fields[1]?.toLowerCase()) ?? 4
       }));
     }
 
@@ -1131,7 +1190,7 @@
       const nameBytes = encodeField(name.trim(), 23, "词库名称");
       if (rows.length < 4 || rows.length > 1000) throw new Error("词库须包含 4–1000 个词条。");
       const seen = new Set();
-      const words = rows.map(({ fields, line, posId }) => {
+      const words = rows.map(({ fields, line, posId, ipa }) => {
         const prefix = "第 " + line + " 行";
         if (fields.length !== 4) throw new Error(prefix + "需要四列（en,pos,cnShort,cnFull）。");
         const [en, rawPos] = fields;
@@ -1143,17 +1202,20 @@
         const encoded = [en, pos, fields[2], fields[3]].map((value, index) =>
           encodeField(value, fieldLimits[index], prefix + "的" + ["英文", "词性", "简短释义", "完整释义"][index]));
         const length = encoded.reduce((sum, field) => sum + field.length + 1, 11);
-        return { en, posId, encoded, length };
+        return { en, posId, encoded, length, ipa: encoder.encode(ipa || "") };
       });
 
       const headerSize = 36;
       const recordsStart = headerSize + words.length * 4;
-      const pack = new Uint8Array(recordsStart + words.reduce((sum, word) => sum + word.length, 0));
+      const baseSize = recordsStart + words.reduce((sum, word) => sum + word.length, 0);
+      const ipaSize = words.reduce((sum, word) => sum + word.ipa.length, 0);
+      const strings = baseSize + 4 + 2 * (words.length + 1);
+      const pack = new Uint8Array(ipaSize ? strings + ipaSize + 12 : baseSize);
       const view = new DataView(pack.buffer);
       pack.set(encoder.encode("WPK1"));
       view.setUint16(4, words.length, true);
       pack.set(nameBytes, 6);
-      view.setUint16(34, 0, true);
+      view.setUint16(34, ipaSize ? 1 : 0, true);
 
       let offset = recordsStart;
       for (const [index, word] of words.entries()) {
@@ -1169,7 +1231,21 @@
           offset += field.length + 1;
         }
       }
-      view.setUint32(30, crc32(pack.subarray(headerSize)), true);
+      view.setUint32(30, crc32(pack.subarray(headerSize, baseSize)), true);
+      if (ipaSize) {
+        const magic = encoder.encode("IPA1");
+        pack.set(magic, baseSize);
+        let cursor = strings;
+        words.forEach((word, index) => {
+          view.setUint16(baseSize + 4 + index * 2, cursor - strings, true);
+          pack.set(word.ipa, cursor);
+          cursor += word.ipa.length;
+        });
+        view.setUint16(strings - 2, ipaSize, true);
+        view.setUint32(cursor, baseSize, true);
+        view.setUint32(cursor + 4, crc32(pack.subarray(baseSize, cursor)), true);
+        pack.set(magic, cursor + 8);
+      }
       return pack;
     }
 
@@ -1293,6 +1369,29 @@
         const scale = large && pixels * 2 <= w ? 2 : 1;
         text(value, x + Math.trunc((w - pixels * scale) / 2), y + Math.trunc((h - 7 * scale) / 2), color, scale);
       };
+      const ipaCentered = (bare, x, y, w) => {
+        const fitted = ["/"];
+        const step = char => "ˈˌː".includes(char) ? 3 : 6;
+        let width = 11;
+        for (const char of bare) {
+          if (width + step(char) > w) break;
+          width += step(char);
+          fitted.push(char);
+        }
+        fitted.push("/");
+        let left = x + Math.trunc((w - width) / 2);
+        for (const char of fitted) {
+          const columns = ipaPixels.get(char);
+          if (columns) {
+            columns.forEach((bits, col) => {
+              for (let row = 0; row < 7; row++) {
+                if (bitOn(bits, row)) rect(left + col, y + row, 1, 1, "#5cdcf5");
+              }
+            });
+          } else glyph(char, left, y, "#5cdcf5");
+          left += step(char);
+        }
+      };
       const wrapped = (value, x, y, w, h, color) => {
         const { lines } = mixedLines(value, w);
         const top = y + Math.trunc((h - (lines.length === 1 ? 12 : 26)) / 2);
@@ -1319,7 +1418,10 @@
       // Keep the monster's 2× sprite area clear of the prompt, as on the device.
       ["..##..##", ".########", "##########", "##.####.##", "##########", ".##.##.##"].forEach((pixels, y) =>
         [...pixels].forEach((pixel, x) => { if (pixel === "#") rect(134 + x * 2, 16 + y * 2, 2, 2, "#e09c4e"); }));
-      if (chineseAnswers) asciiFit(prompt, 2, 13, 128, 25, c.cream, true);
+      if (chineseAnswers && row.ipa) {
+        asciiFit(prompt, 2, 12, 128, 16, c.cream, true);
+        ipaCentered(row.ipa, 2, 30, 128);
+      } else if (chineseAnswers) asciiFit(prompt, 2, 13, 128, 25, c.cream, true);
       else wrapped(prompt, 2, 12, 128, 27, c.yellow);
 
       const span = (left, right, y, edge) => {
@@ -1356,7 +1458,8 @@
       rect(0, 113, 160, 1, c.card);
       rect(0, 126, 160, 2, c.card);
       wrapped("方向选 A不会 B退", 35, 113, 123, 12, c.cream);
-      canvas.setAttribute("aria-label", (chineseAnswers ? "英选汉" : "汉选英") + " · " + prompt + " · " + labels.join(" / "));
+      const spokenIpa = chineseAnswers && row.ipa ? " /" + row.ipa + "/" : "";
+      canvas.setAttribute("aria-label", (chineseAnswers ? "英选汉" : "汉选英") + " · " + prompt + spokenIpa + " · " + labels.join(" / "));
     }
 
     // Five bitmap columns per glyph, copied from FONT5X7 in display_st7735.h.
@@ -1477,6 +1580,10 @@
     }
 
     async function uploadPack(link, pack, slotId = Number(byId("targetSlot").value) || 1) {
+      if (pack.length < 40 || pack.length > 131072 ||
+          String.fromCharCode(...pack.subarray(0, 4)) !== "WPK1") {
+        throw new Error("不是有效的 .wpk 词库文件，或超过 128 KiB。");
+      }
       const progress = byId("uploadProgress");
       const detail = byId("uploadDetail");
       const size = pack.length;
@@ -1690,7 +1797,9 @@
         rows = csv.trimEnd().split(/\r\n|\n|\r/).map(line => ({ fields: line.split(",") }));
       }
       const header = rows.shift()?.fields.join(",").replace(/^\uFEFF/, "");
-      if (header !== "en,pos,cnShort,box,lapses,dueDay") throw new Error("掌机 CSV 缺少词盒或错题次数。");
+      const baseHeader = "en,pos,cnShort,box,lapses,dueDay";
+      const hasIpa = header === baseHeader + ",ipa";
+      if (!hasIpa && header !== baseHeader) throw new Error("掌机 CSV 缺少词盒或错题次数。");
       const tsvField = value => {
         const clean = value.replace(/[\t\r\n]+/g, " ");
         return clean.includes('"') ? '"' + clean.replace(/"/g, '""') + '"' : clean;
@@ -1698,12 +1807,13 @@
       const tag = "WordPet::" + bookName.trim().replace(/\s+/g, "_");
       return rows.flatMap(({ fields, line }) => {
         if (legacy && fields.length > 6) fields = [...fields.slice(0, 2), fields.slice(2, -3).join(","), ...fields.slice(-3)];
-        const [word, pos, meaning, box, lapses] = fields;
-        if (fields.length !== 6 || !word || !/^[0-7]$/.test(box) || !/^\d+$/.test(lapses)) {
+        const [word, pos, meaning, box, lapses, , ipa] = fields;
+        if (fields.length !== (hasIpa ? 7 : 6) || !word || !/^[0-7]$/.test(box) || !/^\d+$/.test(lapses)) {
           throw new Error("掌机 CSV" + (line ? " 第 " + line + " 行" : "") + "的词盒数据无效。");
         }
         if ((lapsesOnly && Number(lapses) < 1) || (lowBoxOnly && Number(box) > 2)) return [];
-        return [[word, (pos + " " + meaning).trim(), box + "/" + lapses, tag].map(tsvField).join("\t")];
+        const back = [ipa ? "/" + ipa + "/" : "", pos, meaning].filter(Boolean).join(" ");
+        return [[word, back, box + "/" + lapses, tag].map(tsvField).join("\t")];
       });
     }
 
@@ -1711,7 +1821,7 @@
       const name = info.snapshot.packName || (info.snapshot.activePack ? "槽位" + info.snapshot.activePack : "内置600词");
       const lapses = byId("ankiLapses").checked;
       const lowBox = byId("ankiLowBox").checked;
-      const csv = await link.exportCsv();
+      const csv = await link.exportCsv(link.hasIpa);
       const rows = ankiTsv(csv, name, lapses, lowBox, !link.modernCsv);
       if (!rows.length) return notice("当前词书没有符合筛选条件的词条。");
       download(rows.join("\r\n") + "\r\n", "text/tab-separated-values;charset=utf-8", "WordPet-Anki-" + new Date().toISOString().slice(0, 10) + ".tsv");
@@ -1739,7 +1849,6 @@
       if (!file) return;
       void deviceAction(async link => {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        if (bytes.length < 40 || String.fromCharCode(...bytes.subarray(0, 4)) !== "WPK1") throw new Error("不是有效的 .wpk 词库文件。");
         const slot = targetSlot();
         if (!confirmImport(file.name, slot)) return;
         await uploadPack(link, bytes, slot);
@@ -1784,7 +1893,7 @@
         el.className = "book";
         el.innerHTML = `<div class="book-top"><strong></strong><span class="book-tag"></span></div><p class="muted"></p><div class="actions"></div>`;
         el.querySelector("strong").textContent = book.title;
-        el.querySelector(".book-tag").textContent = book.tag;
+        el.querySelector(".book-tag").textContent = book.tag + (book.hasIpa ? " · 含美式音标" : "");
         el.querySelector("p").textContent = book.count + " 词 · " + (book.bytes / 1024).toFixed(1) + " KB";
         const flashBtn = document.createElement("button");
         flashBtn.type = "button";

@@ -1007,8 +1007,9 @@ bool hookOnDeletePack(void*, uint8_t packId) {
   return true;
 }
 
-void hookStreamCsv(void*, Print& out) {
-  out.print("en,pos,cnShort,box,lapses,dueDay\r\n");
+void hookStreamCsv(void*, Print& out, bool includeIpa) {
+  out.print(includeIpa ? "en,pos,cnShort,box,lapses,dueDay,ipa\r\n" :
+                         "en,pos,cnShort,box,lapses,dueDay\r\n");
   VocabView w{};
   for (uint16_t i = 0; i < vocab.wordCount; ++i) {
     vocab.getWord(i, w);
@@ -1018,7 +1019,12 @@ void hookStreamCsv(void*, Print& out) {
     writeCsvField(out, w.pos);
     out.write(',');
     writeCsvField(out, w.cnShort);
-    out.printf(",%u,%u,%u\r\n", ws.box, ws.lapses, ws.dueDay);
+    out.printf(",%u,%u,%u", ws.box, ws.lapses, ws.dueDay);
+    if (includeIpa) {
+      out.write(',');
+      writeCsvField(out, w.ipa);
+    }
+    out.print("\r\n");
   }
 }
 
@@ -1729,7 +1735,8 @@ void renderNewIntro(uint32_t now) {
                   wp_growth::monsterRarity(engine.words[item->wordIdx].box));
   drawMonsterHpBar(disp, 124, 46, item->hp, item->maxHp);
   disp.drawAsciiStr(12, 24, qv.word.pos, Col::CYAN, 1);
-  disp.drawAsciiFitCentered(10, 34, 108, 22, qv.word.en, Col::WHITE, 2);
+  disp.drawAsciiFitCentered(10, 30, 108, 16, qv.word.en, Col::WHITE, 2);
+  disp.drawIpaCentered(10, 49, 108, qv.word.ipa, Col::CYAN);
   disp.hline(14, 60, 132, Col::BORDER);
   disp.drawTextCentered(67, qv.word.cnFull, Col::YELLOW);
   disp.drawTextCentered(86, "记住了就迎战词怪!", Col::GREEN);
@@ -1776,7 +1783,10 @@ void renderQuiz(uint32_t now) {
                   qv.monsterHurt, qv.monsterTamed, now, 2, wp_growth::monsterRarity(engine.words[qv.wordIdx].box));
   if (qv.treasureBit) drawChestMark(149, 31, 1);
 
-  if (qv.qType == Q_EN_TO_CN) {
+  if (qv.word.ipa[0] && (qv.qType == Q_EN_TO_CN || qv.answered)) {
+    disp.drawAsciiFitCentered(2, 12, 128, 16, qv.word.en, Col::WHITE, 2);
+    disp.drawIpaCentered(2, 30, 128, qv.word.ipa, Col::CYAN);
+  } else if (qv.qType == Q_EN_TO_CN) {
     disp.drawAsciiFitCentered(2, 13, 128, 25, qv.promptText, Col::WHITE, 2);
   } else if (qv.qType == Q_CN_TO_EN) {
     disp.drawTextWrapped2Lines(2, 12, 128, 27, qv.promptText, Col::YELLOW);
@@ -1995,7 +2005,8 @@ void renderCard(uint32_t now) {
   disp.fillRoundRect(8, 19, 144, 86, Col::PANEL_CARD);
   disp.roundRect(8, 19, 144, 86, cardFlipped ? Col::YELLOW : Col::PURPLE);
   disp.drawAsciiStr(14, 24, w.pos, Col::CYAN, 1);
-  disp.drawAsciiFitCentered(12, 34, 136, 22, w.en, Col::WHITE, 2);
+  disp.drawAsciiFitCentered(12, 30, 136, 16, w.en, Col::WHITE, 2);
+  disp.drawIpaCentered(12, 49, 136, w.ipa, Col::CYAN);
   disp.hline(18, 60, 124, Col::BORDER);
 
   if (!cardFlipped) {
@@ -2175,11 +2186,12 @@ void renderStats(uint32_t now) {
       const uint8_t rarity = wp_growth::monsterRarity(engine.words[foundWord].box);
       drawWordMonster(disp, 18, 44, w.en, w.posId, 1, 1, false, true, now, 2, rarity);
       disp.drawAsciiFitCentered(54, 39, 94, 18, w.en, Col::WHITE, 2);
-      disp.drawTextWrapped2Lines(56, 58, 94, 26, w.cnFull, Col::YELLOW);
+      disp.drawIpaCentered(54, 57, 94, w.ipa, Col::CYAN);
+      disp.drawTextWrapped2Lines(56, 66, 94, 24, w.cnFull, Col::YELLOW);
       char meta[32];
       snprintf(meta, sizeof(meta), "Box%u %d/%u %s", engine.words[foundWord].box, targetIdx + 1, totalTamed,
                rarity == 2 ? "[传说]" : rarity == 1 ? "[闪光]" : "");
-      disp.drawText(14, 88, meta, Col::GREEN);
+      disp.drawText(14, 92, meta, Col::GREEN);
     }
     disp.drawTextCentered(113, "A切图鉴 上下浏览", Col::WARM_GRAY);
   } else {
@@ -2398,7 +2410,7 @@ void renderDeskScreen(uint32_t now) {
   const char* meaning = nullptr;
   if (deskSaver.flipped()) meaning = deskWord.cnFull[0] ? deskWord.cnFull : deskWord.cnShort;
   juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now,
-                        clock, stageName, deskWord.en, deskWord.pos, meaning);
+                        clock, stageName, deskWord.en, deskWord.pos, deskWord.ipa, meaning);
   disp.show(now);
 }
 
@@ -3274,7 +3286,7 @@ void setup() {
   Serial.begin(115200);
   delay(80);
   WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
-  Serial.println("\n[WordPet v3.8] Booting Xueersi XiaoMiao ESP32...");
+  Serial.println("\n[WordPet v3.9] Booting Xueersi XiaoMiao ESP32...");
 
   lastActiveMs = millis();
   input.begin(lastActiveMs);
@@ -3341,7 +3353,7 @@ void setup() {
   // Splash
   disp.clear(Col::PANEL_BG);
   drawOwnPet(80, 66, engine.pet.stage, ANIM_HAPPY, millis());
-  disp.drawTextCentered(74, "词宠 WordPet v3.8", Col::YELLOW);
+  disp.drawTextCentered(74, "词宠 WordPet v3.9", Col::YELLOW);
   disp.drawTextCentered(94, "GB2312·Boss·双机联机", Col::CYAN);
   disp.show();
   sfx.playBoot();
@@ -3350,7 +3362,7 @@ void setup() {
   while (millis() - t0 < 950) { sfx.update(); delay(10); }
   lastUptimeTickMs = millis();
 
-  Serial.printf("[WordPet v3.8] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+  Serial.printf("[WordPet v3.9] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
                 static_cast<int>(esp_reset_reason()),
                 static_cast<unsigned>(ESP.getFreeHeap()),
                 static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),

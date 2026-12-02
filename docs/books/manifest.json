@@ -85,8 +85,14 @@
       "subtitle": "人教版 3-6 年级课标全覆盖",
       "count": 646,
       "wpk": "primary.wpk",
-      "bytes": 25944,
-      "crc32": 600621728
+      "bytes": 32818,
+      "crc32": 615722902,
+      "packCrc": 11909971,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 645,
+        "total": 646
+      }
     },
     {
       "id": "zhongkao_1",
@@ -96,8 +102,14 @@
       "subtitle": "百词斩/不背同源 · 初中大纲全词",
       "count": 969,
       "wpk": "zhongkao_1.wpk",
-      "bytes": 46788,
-      "crc32": 3370608981
+      "bytes": 57712,
+      "crc32": 1305452382,
+      "packCrc": 1407726699,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 969,
+        "total": 969
+      }
     },
     {
       "id": "zhongkao_2",
@@ -107,8 +119,14 @@
       "subtitle": "百词斩/不背同源 · 初中大纲全词",
       "count": 969,
       "wpk": "zhongkao_2.wpk",
-      "bytes": 46602,
-      "crc32": 2618546579
+      "bytes": 57489,
+      "crc32": 2839751716,
+      "packCrc": 1703556926,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 968,
+        "total": 969
+      }
     },
     {
       "id": "gaokao_1",
@@ -118,8 +136,14 @@
       "subtitle": "百词斩/不背同源 · 高考核心全词",
       "count": 922,
       "wpk": "gaokao_1.wpk",
-      "bytes": 45618,
-      "crc32": 3569339592
+      "bytes": 56855,
+      "crc32": 3372788177,
+      "packCrc": 239402154,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 921,
+        "total": 922
+      }
     },
     {
       "id": "gaokao_2",
@@ -129,8 +153,14 @@
       "subtitle": "百词斩/不背同源 · 高考核心全词",
       "count": 922,
       "wpk": "gaokao_2.wpk",
-      "bytes": 45810,
-      "crc32": 289437716
+      "bytes": 56945,
+      "crc32": 2443771541,
+      "packCrc": 2455454638,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 920,
+        "total": 922
+      }
     },
     {
       "id": "gaokao_3",
@@ -140,8 +170,14 @@
       "subtitle": "百词斩/不背同源 · 高考核心全词",
       "count": 921,
       "wpk": "gaokao_3.wpk",
-      "bytes": 45426,
-      "crc32": 680555201
+      "bytes": 56746,
+      "crc32": 3856482745,
+      "packCrc": 3789235663,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 920,
+        "total": 921
+      }
     },
     {
       "id": "gaokao_4",
@@ -151,8 +187,14 @@
       "subtitle": "百词斩/不背同源 · 高考核心全词",
       "count": 921,
       "wpk": "gaokao_4.wpk",
-      "bytes": 45500,
-      "crc32": 3844441383
+      "bytes": 56655,
+      "crc32": 4041746150,
+      "packCrc": 1742456232,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 921,
+        "total": 921
+      }
     },
     {
       "id": "cet4_1",
@@ -162,8 +204,14 @@
       "subtitle": "不背同源 · 大学四级真题全词",
       "count": 896,
       "wpk": "cet4_1.wpk",
-      "bytes": 43613,
-      "crc32": 1533212920
+      "bytes": 55136,
+      "crc32": 2102957332,
+      "packCrc": 131943421,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 894,
+        "total": 896
+      }
     },
     {
       "id": "cet4_2",
@@ -173,8 +221,14 @@
       "subtitle": "不背同源 · 大学四级真题全词",
       "count": 895,
       "wpk": "cet4_2.wpk",
-      "bytes": 43138,
-      "crc32": 538762228
+      "bytes": 54479,
+      "crc32": 3506872974,
+      "packCrc": 325432321,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 895,
+        "total": 895
+      }
     },
     {
       "id": "cet4_3",
@@ -184,8 +238,14 @@
       "subtitle": "不背同源 · 大学四级真题全词",
       "count": 895,
       "wpk": "cet4_3.wpk",
-      "bytes": 43576,
-      "crc32": 3880598667
+      "bytes": 55108,
+      "crc32": 3624072926,
+      "packCrc": 3262205870,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 895,
+        "total": 895
+      }
     },
     {
       "id": "cet4_4",
@@ -195,8 +255,14 @@
       "subtitle": "不背同源 · 大学四级真题全词",
       "count": 894,
       "wpk": "cet4_4.wpk",
-      "bytes": 43537,
-      "crc32": 1421425926
+      "bytes": 55151,
+      "crc32": 4176422281,
+      "packCrc": 1392578361,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 891,
+        "total": 894
+      }
     },
     {
       "id": "cet4_5",
@@ -206,8 +272,14 @@
       "subtitle": "不背同源 · 大学四级真题全词",
       "count": 894,
       "wpk": "cet4_5.wpk",
-      "bytes": 43428,
-      "crc32": 2144557360
+      "bytes": 54950,
+      "crc32": 1724923348,
+      "packCrc": 2245400384,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 892,
+        "total": 894
+      }
     },
     {
       "id": "cet6_1",
@@ -217,8 +289,14 @@
       "subtitle": "不背同源 · 大学六级核心全词",
       "count": 988,
       "wpk": "cet6_1.wpk",
-      "bytes": 49163,
-      "crc32": 3612006647
+      "bytes": 62934,
+      "crc32": 4114220013,
+      "packCrc": 1125928475,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 987,
+        "total": 988
+      }
     },
     {
       "id": "cet6_2",
@@ -228,8 +306,14 @@
       "subtitle": "不背同源 · 大学六级核心全词",
       "count": 988,
       "wpk": "cet6_2.wpk",
-      "bytes": 49365,
-      "crc32": 3278132463
+      "bytes": 63058,
+      "crc32": 1137614569,
+      "packCrc": 2086994755,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 986,
+        "total": 988
+      }
     },
     {
       "id": "cet6_3",
@@ -239,8 +323,14 @@
       "subtitle": "不背同源 · 大学六级核心全词",
       "count": 988,
       "wpk": "cet6_3.wpk",
-      "bytes": 49235,
-      "crc32": 1426254887
+      "bytes": 62993,
+      "crc32": 499150461,
+      "packCrc": 561902635,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 986,
+        "total": 988
+      }
     },
     {
       "id": "cet6_4",
@@ -250,8 +340,14 @@
       "subtitle": "不背同源 · 大学六级核心全词",
       "count": 988,
       "wpk": "cet6_4.wpk",
-      "bytes": 49285,
-      "crc32": 745561262
+      "bytes": 63050,
+      "crc32": 4107183982,
+      "packCrc": 2041329665,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 985,
+        "total": 988
+      }
     },
     {
       "id": "kaoyan_1",
@@ -261,8 +357,14 @@
       "subtitle": "红宝书体量 · 考研大纲核心词",
       "count": 839,
       "wpk": "kaoyan_1.wpk",
-      "bytes": 42062,
-      "crc32": 3872184313
+      "bytes": 52948,
+      "crc32": 3079698815,
+      "packCrc": 4034112897,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 839,
+        "total": 839
+      }
     },
     {
       "id": "kaoyan_2",
@@ -272,8 +374,14 @@
       "subtitle": "红宝书体量 · 考研大纲核心词",
       "count": 839,
       "wpk": "kaoyan_2.wpk",
-      "bytes": 42102,
-      "crc32": 4039419719
+      "bytes": 52841,
+      "crc32": 3068501610,
+      "packCrc": 75168865,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 839,
+        "total": 839
+      }
     },
     {
       "id": "kaoyan_3",
@@ -283,8 +391,14 @@
       "subtitle": "红宝书体量 · 考研大纲核心词",
       "count": 839,
       "wpk": "kaoyan_3.wpk",
-      "bytes": 41980,
-      "crc32": 800871115
+      "bytes": 52716,
+      "crc32": 3905548406,
+      "packCrc": 1343015512,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 838,
+        "total": 839
+      }
     },
     {
       "id": "kaoyan_4",
@@ -294,8 +408,14 @@
       "subtitle": "红宝书体量 · 考研大纲核心词",
       "count": 838,
       "wpk": "kaoyan_4.wpk",
-      "bytes": 41838,
-      "crc32": 2636210651
+      "bytes": 52582,
+      "crc32": 1096045964,
+      "packCrc": 1481540684,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 838,
+        "total": 838
+      }
     },
     {
       "id": "kaoyan_5",
@@ -305,8 +425,14 @@
       "subtitle": "红宝书体量 · 考研大纲核心词",
       "count": 838,
       "wpk": "kaoyan_5.wpk",
-      "bytes": 42052,
-      "crc32": 1444052674
+      "bytes": 52744,
+      "crc32": 3486015556,
+      "packCrc": 3920198053,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 838,
+        "total": 838
+      }
     },
     {
       "id": "kaoyan_6",
@@ -316,8 +442,14 @@
       "subtitle": "红宝书体量 · 考研大纲核心词",
       "count": 838,
       "wpk": "kaoyan_6.wpk",
-      "bytes": 42034,
-      "crc32": 741425851
+      "bytes": 52826,
+      "crc32": 1845327673,
+      "packCrc": 99027664,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 838,
+        "total": 838
+      }
     },
     {
       "id": "toefl_1",
@@ -327,8 +459,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_1.wpk",
-      "bytes": 47083,
-      "crc32": 742840818
+      "bytes": 59931,
+      "crc32": 904409077,
+      "packCrc": 867336906,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 892,
+        "total": 914
+      }
     },
     {
       "id": "toefl_2",
@@ -338,8 +476,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_2.wpk",
-      "bytes": 46345,
-      "crc32": 76822620
+      "bytes": 58824,
+      "crc32": 3279043127,
+      "packCrc": 147633939,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 884,
+        "total": 914
+      }
     },
     {
       "id": "toefl_3",
@@ -349,8 +493,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_3.wpk",
-      "bytes": 47260,
-      "crc32": 3943553991
+      "bytes": 59768,
+      "crc32": 282952356,
+      "packCrc": 2427455249,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 876,
+        "total": 914
+      }
     },
     {
       "id": "toefl_4",
@@ -360,8 +510,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_4.wpk",
-      "bytes": 46673,
-      "crc32": 3677277209
+      "bytes": 59050,
+      "crc32": 3075720571,
+      "packCrc": 162874414,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 882,
+        "total": 914
+      }
     },
     {
       "id": "toefl_5",
@@ -371,8 +527,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_5.wpk",
-      "bytes": 46548,
-      "crc32": 2153638501
+      "bytes": 59080,
+      "crc32": 1095602576,
+      "packCrc": 3226166236,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 885,
+        "total": 914
+      }
     },
     {
       "id": "toefl_6",
@@ -382,8 +544,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_6.wpk",
-      "bytes": 46599,
-      "crc32": 2736189448
+      "bytes": 59168,
+      "crc32": 1443632015,
+      "packCrc": 3119993452,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 897,
+        "total": 914
+      }
     },
     {
       "id": "toefl_7",
@@ -393,8 +561,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_7.wpk",
-      "bytes": 46859,
-      "crc32": 25338246
+      "bytes": 59217,
+      "crc32": 69642694,
+      "packCrc": 1545254266,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 873,
+        "total": 914
+      }
     },
     {
       "id": "toefl_8",
@@ -404,8 +578,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_8.wpk",
-      "bytes": 47078,
-      "crc32": 647754548
+      "bytes": 59846,
+      "crc32": 308460942,
+      "packCrc": 641037049,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 894,
+        "total": 914
+      }
     },
     {
       "id": "toefl_9",
@@ -415,8 +595,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 914,
       "wpk": "toefl_9.wpk",
-      "bytes": 46877,
-      "crc32": 1059126503
+      "bytes": 59644,
+      "crc32": 360709201,
+      "packCrc": 1399056512,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 895,
+        "total": 914
+      }
     },
     {
       "id": "toefl_10",
@@ -426,8 +612,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 913,
       "wpk": "toefl_10.wpk",
-      "bytes": 46754,
-      "crc32": 2560620839
+      "bytes": 59276,
+      "crc32": 3246371965,
+      "packCrc": 2658406332,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 882,
+        "total": 913
+      }
     },
     {
       "id": "toefl_11",
@@ -437,8 +629,14 @@
       "subtitle": "留学核心 · 托福高频全词",
       "count": 913,
       "wpk": "toefl_11.wpk",
-      "bytes": 46456,
-      "crc32": 748207508
+      "bytes": 59073,
+      "crc32": 1017152083,
+      "packCrc": 2318747507,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 890,
+        "total": 913
+      }
     },
     {
       "id": "ielts_1",
@@ -448,8 +646,14 @@
       "subtitle": "留学核心 · 雅思高频全词",
       "count": 883,
       "wpk": "ielts_1.wpk",
-      "bytes": 46627,
-      "crc32": 1540886680
+      "bytes": 59162,
+      "crc32": 2525982429,
+      "packCrc": 1921710906,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 882,
+        "total": 883
+      }
     },
     {
       "id": "ielts_2",
@@ -459,8 +663,14 @@
       "subtitle": "留学核心 · 雅思高频全词",
       "count": 883,
       "wpk": "ielts_2.wpk",
-      "bytes": 47050,
-      "crc32": 349263039
+      "bytes": 59642,
+      "crc32": 889528638,
+      "packCrc": 3260937364,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 879,
+        "total": 883
+      }
     },
     {
       "id": "ielts_3",
@@ -470,8 +680,14 @@
       "subtitle": "留学核心 · 雅思高频全词",
       "count": 882,
       "wpk": "ielts_3.wpk",
-      "bytes": 46323,
-      "crc32": 865812702
+      "bytes": 58903,
+      "crc32": 3737335858,
+      "packCrc": 2938791437,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 880,
+        "total": 882
+      }
     },
     {
       "id": "ielts_4",
@@ -481,8 +697,14 @@
       "subtitle": "留学核心 · 雅思高频全词",
       "count": 882,
       "wpk": "ielts_4.wpk",
-      "bytes": 46397,
-      "crc32": 3026526818
+      "bytes": 59150,
+      "crc32": 2871916014,
+      "packCrc": 2136927558,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 881,
+        "total": 882
+      }
     },
     {
       "id": "coder_1",
@@ -492,8 +714,14 @@
       "subtitle": "编程 · 硬件 · AI 实战词书",
       "count": 816,
       "wpk": "coder_1.wpk",
-      "bytes": 39194,
-      "crc32": 2201228054
+      "bytes": 49751,
+      "crc32": 2027137056,
+      "packCrc": 3843599465,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 816,
+        "total": 816
+      }
     },
     {
       "id": "coder_2",
@@ -503,8 +731,14 @@
       "subtitle": "编程 · 硬件 · AI 实战词书",
       "count": 817,
       "wpk": "coder_2.wpk",
-      "bytes": 39654,
-      "crc32": 898629740
+      "bytes": 50283,
+      "crc32": 3575842719,
+      "packCrc": 1187091179,
+      "hasIpa": true,
+      "ipaCoverage": {
+        "covered": 817,
+        "total": 817
+      }
     }
   ]
 }

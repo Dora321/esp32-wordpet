@@ -10,6 +10,7 @@ Sources (open-source GitHub Chinese-English exam dictionaries):
 Validates 100% of glyphs against WordPet/cn_font12.h and validates every generated
 .wpk binary through WordPet/vocab_pack.h (C++17 host validator).
 """
+import argparse
 import json
 import os
 import random
@@ -20,6 +21,10 @@ import tempfile
 import urllib.parse
 import urllib.request
 import zlib
+from pathlib import Path
+
+from gen_ipa import UsDictionary, append_ipa, cache_path
+from verify_gb2312 import glyph_codepoints
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BOOKS_DIR = os.path.join(ROOT, "docs", "books")
@@ -69,15 +74,13 @@ def load_font_codepoints():
     path = os.path.join(ROOT, "WordPet", "cn_font12.h")
     with open(path, "r", encoding="utf-8") as f:
         text = f.read()
-    m = re.search(r"CN_FONT_CPS\[[^\]]+\][^{]+\{([^}]+)\}", text, re.S)
-    assert m, "CN_FONT_CPS not found in WordPet/cn_font12.h"
-    cps = {int(tok, 16) for tok in re.findall(r"0x[0-9A-Fa-f]+", m.group(1))}
+    cps = set(glyph_codepoints(text))
     print(f"Loaded {len(cps)} supported GB2312 codepoints from WordPet/cn_font12.h")
     return cps
 
 
 def fetch_json(cache_name, url):
-    dst = os.path.join(CACHE_DIR, cache_name)
+    dst = cache_path(cache_name)
     if not os.path.exists(dst):
         print(f"Fetching {cache_name} ...")
         req = urllib.request.Request(url, headers={"User-Agent": "WordPet-BookBuilder/1.0"})
@@ -415,7 +418,61 @@ int main(int argc, char** argv) {
         subprocess.run([exe] + paths, check=True)
 
 
+def base_wpk(pack):
+    if pack[34:36] == b"\0\0":
+        return pack
+    assert pack[34:36] == b"\1\0" and pack[-4:] == b"IPA1"
+    base_size = struct.unpack_from("<I", pack, len(pack) - 12)[0]
+    return pack[:34] + b"\0\0" + pack[36:base_size]
+
+
+def enrich_book(pack, book, dictionary):
+    count, = struct.unpack_from("<H", pack, 4)
+    assert count == book["count"]
+    records = 36 + 4 * count
+    phones = []
+    for index in range(count):
+        start = records + struct.unpack_from("<I", pack, 36 + 4 * index)[0] + 11
+        word = pack[start:pack.index(b"\0", start)].decode("utf-8")
+        phones.append(dictionary.lookup(word))
+    payload_crc, = struct.unpack_from("<I", pack, 30)
+    assert payload_crc == zlib.crc32(pack[36:])
+    enriched = append_ipa(pack, phones)
+    covered = sum(bool(ipa) for ipa in phones)
+    book.update(bytes=len(enriched), crc32=zlib.crc32(enriched), packCrc=payload_crc,
+                hasIpa=bool(covered), ipaCoverage={"covered": covered, "total": count})
+    return enriched
+
+
+def write_library(manifest, generated):
+    covered = sum(book["ipaCoverage"]["covered"] for book in manifest["books"])
+    assert covered * 100 >= manifest["totalWords"] * 99, (covered, manifest["totalWords"])
+    for name, pack in generated.items():
+        (Path(BOOKS_DIR) / name).write_bytes(pack)
+    manifest_path = Path(BOOKS_DIR) / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"US IPA: {covered}/{manifest['totalWords']} across {len(generated)} volumes.")
+    verify_all_wpk_with_cpp(manifest["books"])
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rebuild", action="store_true",
+                        help="Build WPK1 records from dictionary sources in an empty library")
+    args = parser.parse_args()
+    dictionary = UsDictionary()
+    existing = {path.name: path.read_bytes() for path in Path(BOOKS_DIR).glob("*.wpk")}
+    if existing and not args.rebuild:
+        manifest = json.loads((Path(BOOKS_DIR) / "manifest.json").read_text(encoding="utf-8"))
+        assert set(existing) == {book["wpk"] for book in manifest["books"]}
+        generated = {book["wpk"]: enrich_book(base_wpk(existing[book["wpk"]]), book, dictionary)
+                     for book in manifest["books"]}
+        assert all(base_wpk(pack) == base_wpk(existing[name]) for name, pack in generated.items())
+        print(f"{len(existing)} original WPK1 byte sequences and payload CRCs preserved.")
+        write_library(manifest, generated)
+        return
+    if existing:
+        parser.error("An existing library uses its published WPK1 records. Run without --rebuild.")
     font_cps = load_font_codepoints()
     pos_lookup = {}
 
@@ -458,11 +515,7 @@ def main():
     print(f"Parsed {'coder':10s}: {len(it_words)} clean words")
     series_data.append(("coder", "程序员英语", "程序员", "编程 · 硬件 · AI 实战词书", "极客", it_words, 108))
 
-    # Clean old files in docs/books
-    for fn in os.listdir(BOOKS_DIR):
-        if fn.endswith((".wpk", ".csv", ".json")):
-            os.remove(os.path.join(BOOKS_DIR, fn))
-
+    generated = {}
     manifest = {
         "version": 1,
         "totalWords": 0,
@@ -487,12 +540,9 @@ def main():
             vol_title = f"{title} · 第{vi}册" if len(vols) > 1 else title
             wpk_title = f"{short_title}·第{vi}册" if len(vols) > 1 else short_title
             assert len(wpk_title.encode("utf-8")) <= 23, f"wpk_title too long: {wpk_title}"
-            wpk_bytes, payload_crc = compile_wpk(wpk_title, vol_words)
+            wpk_bytes, _ = compile_wpk(wpk_title, vol_words)
             wpk_name = f"{vol_id}.wpk"
-            with open(os.path.join(BOOKS_DIR, wpk_name), "wb") as f:
-                f.write(wpk_bytes)
-            file_crc = zlib.crc32(wpk_bytes) & 0xFFFFFFFF
-            manifest["books"].append({
+            book = {
                 "id": vol_id,
                 "series": slug,
                 "tag": tag,
@@ -500,22 +550,17 @@ def main():
                 "subtitle": subtitle,
                 "count": len(vol_words),
                 "wpk": wpk_name,
-                "bytes": len(wpk_bytes),
-                "crc32": file_crc,
-            })
+            }
+            generated[wpk_name] = enrich_book(wpk_bytes, book, dictionary)
+            manifest["books"].append(book)
             manifest["totalWords"] += len(vol_words)
             manifest["totalVolumes"] += 1
-
-    manifest_path = os.path.join(BOOKS_DIR, "manifest.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
 
     print(f"\nBuilt {manifest['totalVolumes']} volumes totaling {manifest['totalWords']} words!")
     for s in manifest["series"]:
         print(f"  [{s['tag']}] {s['title']:10s} : {s['totalWords']:5d} words ({s['volumes']} vol)")
 
-    # Verify EVERY SINGLE .wpk file using our real ESP32 C++17 VocabPackManager!
-    verify_all_wpk_with_cpp(manifest["books"])
+    write_library(manifest, generated)
 
 
 if __name__ == "__main__":

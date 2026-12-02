@@ -210,7 +210,7 @@ private:
     server_.sendHeader("Content-Disposition", "attachment; filename=\"wordpet-vocab.csv\"");
     startResponse("text/csv");
     ResponsePrint out(server_);
-    proto_->writeCsv(out);
+    proto_->writeCsv(out, server_.hasArg("ipa") && server_.arg("ipa") == "1");
     out.finish();
   }
 

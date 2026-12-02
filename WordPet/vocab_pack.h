@@ -10,6 +10,8 @@
 #endif
 
 #include "vocab_data.h"
+#include "ipa_font5x7.h"
+#include "vocab_ipa.h"
 
 struct VocabView {
   char en[20];
@@ -20,6 +22,7 @@ struct VocabView {
   uint16_t distractors[3];
   uint8_t blankPos;
   char blankWrong[3];
+  char ipa[wp_ipa::MAX_BYTES + 1] = "";
 };
 
 namespace wp_vocab_detail {
@@ -27,6 +30,8 @@ namespace wp_vocab_detail {
 // WPK1's fixed header and record fields are serialized in little-endian order.
 constexpr size_t HEADER_SIZE = 36;
 constexpr size_t NAME_SIZE = 24;
+constexpr uint16_t WPK_FLAG_IPA = 1;
+constexpr size_t IPA_FOOTER_SIZE = 12;
 constexpr size_t PREFIX_SIZE = 11;
 constexpr size_t MIN_RECORD_SIZE = PREFIX_SIZE + 5;  // One English byte and four terminators.
 constexpr size_t MAX_RECORD_SIZE = PREFIX_SIZE + sizeof(VocabView::en) + sizeof(VocabView::pos) +
@@ -36,6 +41,9 @@ struct PackHeader {
   uint16_t count;
   char name[NAME_SIZE + 1];
   uint32_t crc;
+  size_t baseSize;
+  size_t ipaSize;
+  uint32_t ipaCrc;
 };
 
 inline bool customId(uint8_t id) {
@@ -123,10 +131,28 @@ struct FileReader {
 #endif
 
 template <typename Reader>
-bool readWord(const Reader& read, size_t size, uint16_t count, uint16_t index, VocabView& out) {
-  const size_t recordsStart = HEADER_SIZE + 4u * count;
-  const size_t recordsSize = size - recordsStart;
-  const bool isLast = index + 1 == count;
+bool readIpa(const Reader& read, const PackHeader& header, uint16_t index, char (&out)[28]) {
+  out[0] = '\0';
+  if (!header.ipaSize) return true;
+  const size_t table = header.baseSize + 4;
+  const size_t strings = table + 2u * (header.count + 1u);
+  uint8_t offsets[4];
+  if (!read(table + 2u * index, offsets, sizeof(offsets))) return false;
+  const size_t start = le16(offsets), end = le16(offsets + 2);
+  if (start > end || end > header.ipaSize || (index == 0 && start != 0) ||
+      (index + 1 == header.count && end != header.ipaSize) || end - start > wp_ipa::MAX_BYTES)
+    return false;
+  const size_t length = end - start;
+  if (length && !read(strings + start, reinterpret_cast<uint8_t*>(out), length)) return false;
+  out[length] = '\0';
+  return wp_ipa::valid(out, length);
+}
+
+template <typename Reader>
+bool readWord(const Reader& read, const PackHeader& header, uint16_t index, VocabView& out) {
+  const size_t recordsStart = HEADER_SIZE + 4u * header.count;
+  const size_t recordsSize = header.baseSize - recordsStart;
+  const bool isLast = index + 1 == header.count;
   uint8_t offsets[8];
   if (!read(HEADER_SIZE + 4u * index, offsets, isLast ? 4 : 8)) return false;
   const size_t start = le32(offsets);
@@ -150,17 +176,36 @@ bool readWord(const Reader& read, size_t size, uint16_t count, uint16_t index, V
   const uint8_t* limit = record + length;
   return readString(cursor, limit, out.en) && out.blankPos < strlen(out.en) &&
       readString(cursor, limit, out.pos) && readString(cursor, limit, out.cnShort) &&
-      readString(cursor, limit, out.cnFull) && cursor == limit;
+      readString(cursor, limit, out.cnFull) && cursor == limit && readIpa(read, header, index, out.ipa);
 }
 
 template <typename Reader>
 bool readHeader(const Reader& read, size_t size, PackHeader& header) {
   uint8_t bytes[HEADER_SIZE];
   if (size < HEADER_SIZE || !read(0, bytes, sizeof(bytes)) ||
-      memcmp(bytes, "WPK1", 4) != 0 || le16(bytes + 34) != 0) return false;
+      memcmp(bytes, "WPK1", 4) != 0) return false;
   header.count = le16(bytes + 4);
   if (header.count < 4 || header.count > 1000) return false;
-  const size_t payloadSize = size - HEADER_SIZE;
+  const uint16_t flags = le16(bytes + 34);
+  if (flags > WPK_FLAG_IPA) return false;
+  header.baseSize = size;
+  header.ipaSize = 0;
+  header.ipaCrc = 0;
+  if (flags) {
+    const size_t metadataSize = 4 + 2u * (header.count + 1u);
+    uint8_t footer[IPA_FOOTER_SIZE], magic[4];
+    if (size < HEADER_SIZE + metadataSize + IPA_FOOTER_SIZE ||
+        !read(size - IPA_FOOTER_SIZE, footer, sizeof(footer)) ||
+        memcmp(footer + 8, "IPA1", 4) != 0) return false;
+    header.baseSize = le32(footer);
+    if (header.baseSize < HEADER_SIZE ||
+        header.baseSize > size - IPA_FOOTER_SIZE - metadataSize ||
+        !read(header.baseSize, magic, sizeof(magic)) || memcmp(magic, "IPA1", 4) != 0) return false;
+    header.ipaSize = size - IPA_FOOTER_SIZE - metadataSize - header.baseSize;
+    if (header.ipaSize > 0xFFFF || !header.ipaSize) return false;
+    header.ipaCrc = le32(footer + 4);
+  }
+  const size_t payloadSize = header.baseSize - HEADER_SIZE;
   if (payloadSize < header.count * (4 + MIN_RECORD_SIZE) ||
       payloadSize > header.count * (4 + MAX_RECORD_SIZE)) return false;
 
@@ -171,22 +216,27 @@ bool readHeader(const Reader& read, size_t size, PackHeader& header) {
 }
 
 template <typename Reader>
-bool validatePack(const Reader& read, size_t size, PackHeader& header) {
-  if (!readHeader(read, size, header)) return false;
-
+bool checkCrc(const Reader& read, size_t start, size_t end, uint32_t expected) {
   uint32_t crc = 0xFFFFFFFFu;
   uint8_t block[256];
-  for (size_t offset = HEADER_SIZE; offset < size;) {
-    const size_t length = size - offset < sizeof(block) ? size - offset : sizeof(block);
+  for (size_t offset = start; offset < end;) {
+    const size_t length = end - offset < sizeof(block) ? end - offset : sizeof(block);
     if (!read(offset, block, length)) return false;
     crc = updateCrc(crc, block, length);
     offset += length;
   }
-  if (~crc != header.crc) return false;
+  return ~crc == expected;
+}
+
+template <typename Reader>
+bool validatePack(const Reader& read, size_t size, PackHeader& header) {
+  if (!readHeader(read, size, header) || !checkCrc(read, HEADER_SIZE, header.baseSize, header.crc) ||
+      (header.ipaSize && !checkCrc(read, header.baseSize, size - IPA_FOOTER_SIZE, header.ipaCrc)))
+    return false;
 
   VocabView word{};
   for (uint16_t i = 0; i < header.count; ++i) {
-    if (!readWord(read, size, header.count, i, word)) return false;
+    if (!readWord(read, header, i, word)) return false;
   }
   return true;
 }
@@ -294,7 +344,8 @@ public:
       wp_vocab_detail::PackHeader header{};
       if (!candidate || candidate.size() != size_ ||
           !wp_vocab_detail::readHeader(wp_vocab_detail::FileReader{candidate}, size_, header) ||
-          header.crc != packCrc || header.count != wordCount) return false;
+          header.crc != packCrc || header.count != wordCount || header.baseSize != header_.baseSize ||
+          header.ipaCrc != header_.ipaCrc) return false;
       closeCustomSource();
       file_ = candidate;
     }
@@ -307,9 +358,13 @@ public:
     if (!file_) return;
     auto* cache = readRamCache(file_, size_);
     if (!cache) return;
-    if (wp_vocab_detail::le32(cache + 30) != packCrc ||
-        ~wp_vocab_detail::updateCrc(0xFFFFFFFFu, cache + wp_vocab_detail::HEADER_SIZE,
-                                   size_ - wp_vocab_detail::HEADER_SIZE) != packCrc) {
+    using namespace wp_vocab_detail;
+    const BufferReader read{cache, size_};
+    PackHeader header{};
+    if (!readHeader(read, size_, header) || header.crc != packCrc || header.count != wordCount ||
+        header.baseSize != header_.baseSize || header.ipaCrc != header_.ipaCrc ||
+        !checkCrc(read, HEADER_SIZE, header.baseSize, packCrc) ||
+        (header.ipaSize && !checkCrc(read, header.baseSize, size_ - IPA_FOOTER_SIZE, header.ipaCrc))) {
       free(cache);
       return;
     }
@@ -356,6 +411,9 @@ public:
     wp_vocab_detail::copyBuiltInString(word.pos, VOCAB_POS_LABELS[source.posId]);
     wp_vocab_detail::copyBuiltInString(word.cnShort, source.cnShort);
     wp_vocab_detail::copyBuiltInString(word.cnFull, source.cnFull);
+    const uint16_t start = BUILTIN_IPA_OFF[idx], end = BUILTIN_IPA_OFF[idx + 1];
+    memcpy(word.ipa, BUILTIN_IPA_POOL + start, end - start);
+    word.ipa[end - start] = '\0';
     memcpy(word.distractors, source.distractors, sizeof(word.distractors));
     word.blankPos = source.blankPos;
     memcpy(word.blankWrong, source.blankWrong, sizeof(word.blankWrong));
@@ -365,6 +423,7 @@ public:
 private:
   const uint8_t* buffer_ = nullptr;
   size_t size_ = 0;
+  wp_vocab_detail::PackHeader header_{};
 #ifdef ARDUINO
   File file_;
   uint8_t* ownedBuf_ = nullptr;
@@ -404,6 +463,7 @@ private:
   }
 
   void activate(const wp_vocab_detail::PackHeader& header, size_t size, uint8_t id) {
+    header_ = header;
     size_ = size;
     activeCustom = true;
     activePackId = id;
@@ -415,11 +475,11 @@ private:
   bool getCustomWord(uint16_t idx, VocabView& out) {
     if (buffer_) {
       return wp_vocab_detail::readWord(wp_vocab_detail::BufferReader{buffer_, size_},
-                                      size_, wordCount, idx, out);
+                                      header_, idx, out);
     }
 #ifdef ARDUINO
     if (file_) {
-      return wp_vocab_detail::readWord(wp_vocab_detail::FileReader{file_}, size_, wordCount, idx, out);
+      return wp_vocab_detail::readWord(wp_vocab_detail::FileReader{file_}, header_, idx, out);
     }
 #endif
     return false;

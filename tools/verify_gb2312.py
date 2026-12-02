@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import ImageFont
 
 from gen_gb2312_font import FONT_HEADER, FONT_PATH, OUT_DIR, CJK_FIRST, CJK_LAST, collect_glyphs, render_glyph
+from gen_ipa import append_ipa
 
 
 def array_values(header, name):
@@ -85,6 +86,7 @@ def make_pack(count):
 def write_pack_fixtures(directory):
     small = make_pack(4)
     (directory / "4.wpk").write_bytes(small)
+    (directory / "4-ipa.wpk").write_bytes(append_ipa(small, ("wɜrk", "", "ə", "θ")))
     (directory / "1000.wpk").write_bytes(make_pack(1000))
 
     # Recompute CRCs after the mutations so they exercise structural validation.
@@ -94,7 +96,7 @@ def write_pack_fixtures(directory):
         "small-count": (4, struct.pack("<H", 3)),
         "large-count": (4, struct.pack("<H", 1001)),
         "name-terminator": (6, b"x" * 24),
-        "flags": (34, b"\1"),
+        "flags": (34, b"\2"),
         "first-offset": (36, struct.pack("<I", 1)),
         "duplicate-offset": (40, struct.pack("<I", 0)),
         "offset-range": (40, struct.pack("<I", 0xFFFFFFFF)),
@@ -232,6 +234,10 @@ int main(int argc, char** argv) {
   checkPack(provider, small, 4, 1);
 
   const uint32_t smallCrc = provider.packCrc;
+  const auto withIpa = readFile("4-ipa.wpk");
+  assert(provider.loadFromBuffer(withIpa.data(), withIpa.size(), 1));
+  assert(provider.packCrc == smallCrc && provider.getWord(0, word) && std::strcmp(word.ipa, "wɜrk") == 0);
+  assert(provider.getWord(1, word) && !word.ipa[0]);
   for (int i = 1; i < argc; ++i) {
     const auto invalid = readFile(argv[i]);
     if (provider.loadFromBuffer(invalid.data(), invalid.size(), 2)) {

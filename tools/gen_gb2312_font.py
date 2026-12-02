@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 OUT_DIR = Path(__file__).resolve().parents[1] / "WordPet"
 FONT_PATH = Path("C:/Windows/Fonts/simsun.ttc")
 FONT_HEADER = OUT_DIR / "cn_font12.h"
+IPA_HEADERS = {"vocab_ipa.h", "ipa_font5x7.h"}
 PUNCTUATION = "、。，！？：；（）—～·《》“”‘’【】…"
 
 
@@ -27,7 +28,7 @@ def collect_hanzi():
 def collect_glyphs():
     chars = collect_hanzi() | set(PUNCTUATION)
     for path in OUT_DIR.iterdir():
-        if path.suffix in (".ino", ".h") and path != FONT_HEADER:
+        if path.suffix in (".ino", ".h") and path != FONT_HEADER and path.name not in IPA_HEADERS:
             chars.update(ch for ch in path.read_text(encoding="utf-8-sig") if ord(ch) > 127)
     return sorted(chars)
 

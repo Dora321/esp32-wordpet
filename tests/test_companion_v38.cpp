@@ -80,11 +80,30 @@ std::string serialCommand(CompanionProto& proto, const char* line) {
 
 void testPing() {
   CompanionProto proto;
-  const char* expected = "{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.8\","
-                         "\"caps\":[\"profile\",\"wpb3\",\"weak16\"]}\n";
+  const char* expected = "{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.9\","
+                         "\"caps\":[\"profile\",\"wpb3\",\"weak16\",\"ipa\"]}\n";
   assert(command(proto, R"({"cmd":"PING"})") == expected);
   assert(serialCommand(proto, "boot noise\n@WP {\"cmd\":\"PING\"}\r\n") ==
          std::string("@WP ") + expected);
+}
+
+void testCsvModes() {
+  CompanionHooks hooks{};
+  hooks.streamCsv = [](void*, Print& out, bool ipa) {
+    out.print(ipa ? "en,pos,cnShort,box,lapses,dueDay,ipa\r\n" : "en,pos,cnShort,box,lapses,dueDay\r\n");
+  };
+  CompanionProto proto;
+  proto.setHooks(hooks);
+  const std::string header = "en,pos,cnShort,box,lapses,dueDay";
+  const char* legacy = R"({"cmd":"EXPORT_CSV"})";
+  const char* withIpa = R"({"cmd":"EXPORT_CSV_IPA"})";
+  assert(CompanionProto::isCsvCommand(legacy, std::strlen(legacy)));
+  assert(CompanionProto::isCsvCommand(withIpa, std::strlen(withIpa)));
+  assert(command(proto, legacy) == header + "\r\nEND_CSV\n");
+  assert(command(proto, withIpa) == header + ",ipa\r\nEND_CSV\n");
+  StringPrint http;
+  proto.writeCsv(http);
+  assert(http.value == header + "\r\n");
 }
 
 void testProfile() {
@@ -177,6 +196,7 @@ void testInfoSyncTimestamps() {
 
 int main() {
   testPing();
+  testCsvModes();
   testProfile();
   testUnavailableProfile();
   testInfoSyncTimestamps();

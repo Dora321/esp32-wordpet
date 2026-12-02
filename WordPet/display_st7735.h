@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include "cn_font12.h"
+#include "ipa_font5x7.h"
 #include "row_bands.h"
 
 // Xueersi XiaoMiao ESP32 TFT (ST7735 160x128 landscape) pins
@@ -322,7 +323,10 @@ public:
 
   void drawAsciiChar(int x, int y, char c, uint16_t color, int scale = 1) {
     if (c < 0x20 || c > 0x7E) c = '?';
-    const uint8_t* colData = FONT5X7[c - 0x20];
+    drawGlyph(x, y, FONT5X7[c - 0x20], color, scale);
+  }
+
+  void drawGlyph(int x, int y, const uint8_t* colData, uint16_t color, int scale) {
     for (int col = 0; col < 5; ++col) {
       uint8_t bits = pgm_read_byte(&colData[col]);
       for (int row = 0; row < 7; ++row) {
@@ -332,6 +336,31 @@ public:
         }
       }
     }
+  }
+
+  int measureIpaStr(const char* utf8, int scale = 1) const {
+    return wp_ipa::measure(utf8, scale);
+  }
+
+  void drawIpaGlyph(int x, int y, uint16_t cp, uint16_t color, int scale) {
+    const auto* glyph = ipaGlyphFind(cp);
+    if (glyph) drawGlyph(x, y, glyph, color, scale);
+    else drawAsciiChar(x, y, cp <= 0x7E ? static_cast<char>(cp) : '?', color, scale);
+  }
+
+  void drawIpaStr(int x, int y, const char* utf8, uint16_t color, int scale = 1) {
+    if (!utf8 || scale <= 0) return;
+    while (*utf8) {
+      const uint16_t cp = wp_ipa::next(utf8);
+      drawIpaGlyph(x, y, cp, color, scale);
+      x += wp_ipa::advance(cp) * scale;
+    }
+  }
+
+  void drawIpaCentered(int x, int y, int w, const char* bareIpa, uint16_t color) {
+    wp_ipa::drawCentered(x, w, bareIpa, [this, y, color](int left, uint16_t cp) {
+      drawIpaGlyph(left, y, cp, color, 1);
+    });
   }
 
   void drawAsciiStr(int x, int y, const char* s, uint16_t color, int scale = 1) {

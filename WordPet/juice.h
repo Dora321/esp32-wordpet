@@ -139,7 +139,7 @@ public:
 
   void drawScreensaver(DisplayST7735& d, uint8_t petStage, uint32_t nowMs,
                        const char* clock, const char* stageName, const char* word,
-                       const char* pos, const char* meaning) {
+                       const char* pos, const char* ipa, const char* meaning) {
     saverLastFrame = nowMs;
     saverDrawn = true;
 
@@ -170,8 +170,13 @@ public:
     const uint16_t ink = rgb565(48, 44, 39);
     const uint16_t accent = rgb565(83, 99, 91);
     d.fillRoundRect(4, 50, 152, 75, paper);
-    d.drawAsciiFitCentered(9, 52, 142, 22, word, ink, 2);
-    d.drawAsciiFitCentered(9, 74, 142, 9, pos, accent, 1);
+    d.drawAsciiFitCentered(9, 52, 142, 17, word, ink, 2);
+    if (ipa && *ipa) {
+      d.drawAsciiFitCentered(9, 72, 43, 9, pos, accent, 1);
+      d.drawIpaCentered(54, 73, 94, ipa, rgb565(21, 104, 120));
+    } else {
+      d.drawAsciiFitCentered(9, 74, 142, 9, pos, accent, 1);
+    }
     d.hline(16, 84, 128, rgb565(191, 183, 167));
     if (meaning) d.drawTextWrapped2Lines(10, 85, 140, 26, meaning, ink);
     d.drawTextCentered(112, "A翻义  左右换词  B回主页", accent);
