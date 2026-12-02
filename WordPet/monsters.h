@@ -1,9 +1,12 @@
 #pragma once
 #include "display_st7735.h"
 
+inline constexpr uint16_t NEMESIS_COLOR = rgb565(235, 86, 195);
+
 inline void drawWordMonster(DisplayST7735& d, int x, int y, const char* wordEn,
                             uint8_t posId, uint8_t hp, uint8_t maxHp,
-                            bool hurtFlash, bool tamed, uint32_t nowMs, int scale = 2, uint8_t rarity = 0) {
+                            bool hurtFlash, bool tamed, uint32_t nowMs, int scale = 2,
+                            uint8_t rarity = 0, bool isNemesis = false) {
   if (scale <= 0) return;
   uint32_t hash = 2166136261u;
   for (const char* p = wordEn; p && *p; ++p) {
@@ -91,9 +94,17 @@ inline void drawWordMonster(DisplayST7735& d, int x, int y, const char* wordEn,
       for (int c = 4; c < 8; ++c) if (c != 5) d.fillRect(x + c * scale, y, scale, scale, Col::GOLD);
     }
   }
+  if (isNemesis) {
+    putPair(1, 0, NEMESIS_COLOR);
+    putPair(1, 1, NEMESIS_COLOR);
+    putPair(2, 1, NEMESIS_COLOR);
+    putPair(2, 2, NEMESIS_COLOR);
+    putPair(3, 2, rgb565(176, 54, 142));
+  }
 }
 
-inline void drawMonsterHpBar(DisplayST7735& d, int x, int y, uint8_t hp, uint8_t maxHp) {
+inline void drawMonsterHpBar(DisplayST7735& d, int x, int y, uint8_t hp, uint8_t maxHp,
+                             bool isNemesis = false) {
   if (!maxHp) return;
   // Up to six pips fit under the 24px monster. Larger totals share the pips.
   int pips = maxHp < 6 ? maxHp : 6;
@@ -103,4 +114,5 @@ inline void drawMonsterHpBar(DisplayST7735& d, int x, int y, uint8_t hp, uint8_t
     uint16_t color = i < filled ? Col::RED : rgb565(62, 43, 61);
     d.fillRect(x + i * 4, y, 3, 3, color);
   }
+  if (isNemesis) d.roundRect(x - 2, y - 2, pips * 4 + 3, 7, NEMESIS_COLOR);
 }

@@ -24,6 +24,29 @@ public:
     wobbleActive = true;
   }
 
+  void triggerSlash(uint32_t nowMs) { slash = {nowMs, true}; }
+
+  void triggerShatter(int cx, int cy, uint16_t color, uint32_t nowMs) {
+    shatter = {nowMs, true};
+    shatterX = cx;
+    shatterY = cy;
+    shatterColor = color;
+  }
+
+  void triggerStarRain(uint32_t nowMs) { stars = {nowMs, true}; }
+
+  void drawStarRain(DisplayST7735& d, uint32_t nowMs) const {
+    const uint32_t age = nowMs - stars.startedAt;
+    if (!stars.active || age >= StarMs) return;
+    for (int i = 0; i < 22; ++i) {
+      const int x = 3 + (i * 71) % (SCREEN_W - 6);
+      const int y = (i * 53 + age / (4 + i % 3)) % SCREEN_H;
+      const uint16_t color = i % 3 ? Col::GOLD : Col::CREAM;
+      d.hline(x - 1, y, 3, color);
+      d.vline(x, y - 1, 3, color);
+    }
+  }
+
   void update(uint32_t nowMs, DisplayST7735& disp) {
     if (!isHitstop(nowMs)) hitActive = false;
     if (catchActive && !beforeDeadline(nowMs, kittyCatchUntil)) catchActive = false;
@@ -35,6 +58,9 @@ public:
     uint32_t wobbleAge = nowMs - wobbleSince;
     if (missAge >= 120) missActive = false;
     if (wobbleAge >= 100) wobbleActive = false;
+    if (nowMs - slash.startedAt >= SlashMs) slash.active = false;
+    if (nowMs - shatter.startedAt >= ShatterMs) shatter.active = false;
+    if (nowMs - stars.startedAt >= StarMs) stars.active = false;
 
     int shakeX = 0;
     if (missActive) shakeX = ((missAge / 20) & 1) ? -2 : 2;
@@ -118,6 +144,32 @@ public:
       d.drawAsciiStr(x + 1, y + 1, text, Col::DARK_TEXT);
       d.drawAsciiStr(x, y, text, hit.color);
     }
+    if (shatter.active) {
+      constexpr int BurstMs = 72;
+      constexpr int8_t dx[] = {-14, -9, 0, 9, 13, 10, 0, -11};
+      constexpr int8_t dy[] = {-1, -9, -11, -7, 0, 8, 12, 7};
+      const int age = nowMs - shatter.startedAt;
+      for (int i = 0; i < 8; ++i) {
+        const int burst = min(age, BurstMs);
+        const int flight = max(0, age - BurstMs);
+        const int span = ShatterMs - BurstMs;
+        const int bx = shatterX + dx[i] * burst / BurstMs;
+        const int by = shatterY + dy[i] * burst / BurstMs;
+        const int x = bx + (23 - bx) * flight * flight / (span * span);
+        const int y = by + (119 - by) * flight / span;
+        d.fillRect(x, y, 2, 2, i % 3 ? shatterColor : Col::CREAM);
+      }
+    }
+    if (slash.active) {
+      const int age = nowMs - slash.startedAt;
+      const int frame = age * 3 / SlashMs;
+      for (int i = 0; i < 3 - frame; ++i)
+        d.drawLine(131 + frame, 34 + i, 156 - frame, 13 + i, Col::WHITE);
+      const int y = 28 - age / 9;
+      d.drawAsciiStr(101, y + 1, "FAST!", Col::DARK_TEXT);
+      d.drawAsciiStr(100, y, "FAST!", Col::GOLD);
+    }
+    drawStarRain(d, nowMs);
   }
 
   void drawFeverBackdrop(DisplayST7735& d, int y0, int h, uint32_t nowMs) {
@@ -188,6 +240,16 @@ private:
   static constexpr int FishMs = 420;
   static constexpr int BarTop = 113, MeterTop = 126;
   static constexpr uint8_t HitSlots = 4;
+  static constexpr uint32_t SlashMs = 140, ShatterMs = 240, StarMs = 620;
+
+  struct TimedEffect {
+    uint32_t startedAt = 0;
+    bool active = false;
+  };
+
+  TimedEffect slash, shatter, stars;
+  int shatterX = 0, shatterY = 0;
+  uint16_t shatterColor = 0;
 
   struct Hit {
     int x, y, gain;

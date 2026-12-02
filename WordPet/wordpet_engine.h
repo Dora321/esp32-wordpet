@@ -68,6 +68,7 @@ struct ExpeditionItem {
   uint8_t firstOfDayDone : 1;
   uint8_t isRequeue : 1;
   uint8_t requeuedOnce : 1;
+  uint8_t requeuedFromNew : 1;
 };
 static_assert(sizeof(ExpeditionItem) == 6, "Expedition flags must fit in one byte");
 
@@ -357,7 +358,8 @@ public:
     return submitAnswer(correct, currentQuestionType(), isDontKnow);
   }
 
-  AnswerOutcome submitAnswer(bool correct, QuestionType type, bool isDontKnow = false, bool preserveCombo = false) {
+  AnswerOutcome submitAnswer(bool correct, QuestionType type, bool isDontKnow = false,
+                             bool preserveCombo = false, uint8_t comboBonus = 0) {
     AnswerOutcome result{};
     if ((mode != DAILY_EXPEDITION && mode != FREE_PRACTICE && mode != WEAK_FIVE) ||
         !currentItem()) return result;
@@ -373,7 +375,7 @@ public:
       const uint16_t retry = mode == WEAK_FIVE ? WeakFiveTracker::retryPosition(itemIndex, itemCount)
                                                : itemCount;
       std::move_backward(items + retry, items + itemCount, items + itemCount + 1);
-      items[retry] = {item.wordIdx, 1, 1, 0, false, false, true, true, true, true};
+      items[retry] = {item.wordIdx, 1, 1, 0, false, false, true, true, true, true, item.isNew};
       ++itemCount;
     }
     if (item.isNew) item.flashcardDone = true;
@@ -383,9 +385,10 @@ public:
     if (correct) {
       ++summary.correct;
       stat.correct = addCapped<uint32_t>(stat.correct, 1);
-      combo_ = addCapped<uint8_t>(combo_, 1);
+      const uint8_t previousCombo = combo_;
+      combo_ = addCapped<uint8_t>(combo_, uint16_t{1} + comboBonus);
       stat.bestCombo = std::max<uint16_t>(stat.bestCombo, combo_);
-      result.feverTriggered = combo_ == 5;
+      result.feverTriggered = previousCombo < 5 && combo_ >= 5;
       ++item.stageStep;
       result.monsterDefeated = --item.hp == 0;
     } else {
@@ -533,7 +536,8 @@ private:
   }
 
   void addItem(uint16_t wordIdx, uint8_t hp, bool isNew, bool due) {
-    items[itemCount++] = {wordIdx, hp, hp, 0, isNew, due, !isNew, firstAnsweredToday(wordIdx), false, false};
+    items[itemCount++] = {wordIdx, hp, hp, 0, isNew, due, !isNew, firstAnsweredToday(wordIdx),
+                          false, false, false};
   }
 
   void completeSession() {

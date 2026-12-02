@@ -56,17 +56,45 @@ public:
   void playLevelUp() { static const ToneNote s[] = {{523,70},{659,70},{784,70},{1047,80},{784,60},{1047,180}}; play(s, 6); }
   void playEvolve()  { static const ToneNote s[] = {{523,80},{659,80},{784,80},{988,80},{1047,100},{1319,100},{1568,260}}; play(s, 7); }
 
-  void playComboStep(uint8_t combo) {
-    static constexpr uint16_t scale[] = {523, 587, 659, 784, 880, 1047, 1175, 1319};
-    uint8_t step = combo > 0 ? combo - 1 : 0;
-    if (step > 7) step = 7;
-
-    dynBuf[0] = {scale[step], 36};
-    // Continue with G and A in the upper octave for the last two intervals.
-    uint16_t sparkle = step < 6 ? scale[step + 2] : 2 * scale[step - 3];
-    dynBuf[1] = {sparkle, 64};
+  void playComboStep(uint8_t combo, bool feverTriggered = false) {
+    static constexpr uint16_t scale[] = {523, 587, 659, 784, 880, 1047, 1175, 1319, 1568, 1760};
+    const uint8_t step = combo == 0 ? 0 : combo >= 10 ? 9 : combo - 1;
+    const uint16_t root = scale[step];
+    if (feverTriggered || (combo > 0 && combo % 5 == 0)) {
+      dynBuf[0] = {root, 40};
+      dynBuf[1] = {static_cast<uint16_t>(root * 5 / 4), 42};
+      dynBuf[2] = {static_cast<uint16_t>(root * 3 / 2), 78};
+      play(dynBuf, 3);
+      return;
+    }
+    dynBuf[0] = {root, 36};
+    dynBuf[1] = {static_cast<uint16_t>(2 * root), 48};
     play(dynBuf, 2);
   }
+
+  void playFastCrit(bool keepAnswerSound = false) {
+    static constexpr ToneNote flash[] = {{2093, 34}, {2637, 42}};
+    if (!enabled) return;
+    if (!keepAnswerSound || !playing || noteCount > 6) {
+      play(flash, 2);
+      return;
+    }
+    for (int i = noteCount - 1; i >= 0; --i) dynBuf[i + 2] = notes[i];
+    dynBuf[0] = flash[0];
+    dynBuf[1] = flash[1];
+    play(dynBuf, noteCount + 2);
+  }
+
+  void playStamp(uint8_t grade) {
+    static constexpr ToneNote b[] = {{392, 88}};
+    static constexpr ToneNote a[] = {{523, 54}, {784, 100}};
+    static constexpr ToneNote s[] = {{659, 48}, {1047, 56}, {1568, 135}};
+    if (grade == 2) play(s, 3);
+    else if (grade == 1) play(a, 2);
+    else play(b, 1);
+  }
+
+  void playHighFive() { static constexpr ToneNote s[] = {{784, 38}, {1175, 52}, {1568, 110}}; play(s, 3); }
 
   void playComboBreak()    { static const ToneNote s[] = {{587,45},{440,55},{311,90}}; play(s, 3); }
   void playMonsterDefeat() { static const ToneNote s[] = {{659,50},{784,50},{1047,55},{1319,140}}; play(s, 4); }
