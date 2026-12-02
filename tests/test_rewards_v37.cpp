@@ -294,6 +294,8 @@ void testBackups() {
   }
   assert(logs.loadBuffer(archive.data(), used));
   r.day = 32;
+  assert((RewardSaveV37{}.flags & LIGHT_TOUCH_OFF) == 0);
+  r.flags = BACKFILLED | LIGHT_TOUCH_OFF;
   r.badgeBits = 0x0124;
   r.boxesPending = 20;
   r.skinOwned = 0x41;

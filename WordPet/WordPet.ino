@@ -18,6 +18,7 @@
 #include "summary_flow.h"
 #include "storage_v2.h"
 #include "gameplay_v3.h"
+#include "light_touch.h"
 #include "backup_v3.h"
 #include "companion_proto.h"
 #include "wifi_portal.h"
@@ -34,15 +35,19 @@ static int      sensorLight  = 2000;
 static int      sensorTempAdc = 0;
 static float    sensorTempC  = 24.0f;
 static bool     isNightMode  = false;
-static uint32_t lastSensorMs = 0, lightSampleSeq = 0;
+static uint32_t lastLightMs = 0, lastSlowSensorMs = 0, lightSampleSeq = 0;
 static uint16_t sensorLightMv = 0, sensorTempMv = 0;
 static uint16_t lightCalBright = 0;
 static uint8_t  lightCalStep = 0;
 static bool     epochSyncedThisBoot = false;
 static GameplayV3 gp3;
+static LightTouchDetector lightTouch;
+static LightNightDebounce lightNight;
 
 uint32_t currentEpoch(uint32_t nowMs);
 int16_t currentTimezone();
+bool lightTouchHomeActive();
+void handleLightTouchSample(int darkness, uint32_t now);
 
 void initSensors() {
   analogReadResolution(12);
@@ -50,40 +55,42 @@ void initSensors() {
 }
 
 void updateSensors(uint32_t now, bool fastLight, bool diagnostics) {
-  const uint32_t interval = fastLight ? 50 : 800;
-  if (now - lastSensorMs < interval) return;
-  lastSensorMs = now;
+  if (now - lastLightMs >= (fastLight ? 50u : 800u)) {
+    lastLightMs = now;
+    int lSum = 0;
+    for (int i = 0; i < 4; ++i) lSum += analogRead(PIN_LIGHT_ADC);
+    sensorLight = lSum / 4;
+    ++lightSampleSeq;
+    const int darkness = gp3.normalizedLightDarkness(sensorLight);
+    if (!epochSyncedThisBoot) lightNight.observe(darkness, now);
+    if (lightTouchHomeActive()) handleLightTouchSample(darkness, now);
+  }
 
-  int lSum = 0;
-  for (int i = 0; i < 4; ++i) lSum += analogRead(PIN_LIGHT_ADC);
-  sensorLight = lSum / 4;
-  ++lightSampleSeq;
+  if (now - lastSlowSensorMs < 800) return;
+  lastSlowSensorMs = now;
+  if (epochSyncedThisBoot) {
+    const int32_t localMinutes = static_cast<int32_t>(currentEpoch(now) / 60) + currentTimezone();
+    const int minute = (localMinutes % 1440 + 1440) % 1440;
+    isNightMode = minute >= 22 * 60 || minute < 6 * 60;
+    lightNight.reset();
+  } else {
+    const bool covering = lightTouchHomeActive() && lightTouch.isCovering(now);
+    isNightMode = lightNight.nightMode(isNightMode, covering, now);
+  }
 
-  if (!fastLight) {
-    if (epochSyncedThisBoot) {
-      const int32_t localMinutes = static_cast<int32_t>(currentEpoch(now) / 60) + currentTimezone();
-      const int minute = (localMinutes % 1440 + 1440) % 1440;
-      isNightMode = minute >= 22 * 60 || minute < 6 * 60;
-    } else {
-      const int darkness = gp3.normalizedLightDarkness(sensorLight);
-      if (darkness < 0 || darkness <= 550) isNightMode = false;
-      else if (darkness >= 750) isNightMode = true;
-    }
-
-    int tSum = 0;
-    for (int i = 0; i < 4; ++i) tSum += analogRead(PIN_TEMP_ADC);
-    sensorTempAdc = tSum / 4;
-    if (diagnostics) {
-      sensorLightMv = analogReadMilliVolts(PIN_LIGHT_ADC);
-      sensorTempMv = analogReadMilliVolts(PIN_TEMP_ADC);
-    }
-    if (sensorTempAdc > 50 && sensorTempAdc < 4045) {
-      float v = sensorTempAdc * (3.3f / 4095.0f);
-      float r = 10000.0f * v / (3.3f - v);
-      float temp = 1.0f / (logf(r / 10000.0f) / 3950.0f + 1.0f / 298.15f) - 273.15f;
-      if (temp > -20.0f && temp < 80.0f) {
-        sensorTempC = sensorTempC * 0.7f + temp * 0.3f;
-      }
+  int tSum = 0;
+  for (int i = 0; i < 4; ++i) tSum += analogRead(PIN_TEMP_ADC);
+  sensorTempAdc = tSum / 4;
+  if (diagnostics) {
+    sensorLightMv = analogReadMilliVolts(PIN_LIGHT_ADC);
+    sensorTempMv = analogReadMilliVolts(PIN_TEMP_ADC);
+  }
+  if (sensorTempAdc > 50 && sensorTempAdc < 4045) {
+    float v = sensorTempAdc * (3.3f / 4095.0f);
+    float r = 10000.0f * v / (3.3f - v);
+    float temp = 1.0f / (logf(r / 10000.0f) / 3950.0f + 1.0f / 298.15f) - 273.15f;
+    if (temp > -20.0f && temp < 80.0f) {
+      sensorTempC = sensorTempC * 0.7f + temp * 0.3f;
     }
   }
 }
@@ -135,7 +142,7 @@ enum ScreenId : uint8_t {
 };
 void endRadioIfExited(ScreenId previous);
 
-static constexpr int MENU_CNT = 13;
+static constexpr int MENU_CNT = 14;
 
 static ScreenId curScreen        = SCR_HOME;
 static int      homeTab          = 0; // 0=远征/救援, 1=闪卡, 2=商店, 3=图鉴
@@ -149,6 +156,7 @@ static int      menuIdx          = 0;
 static PetMoodAnim petAnim       = ANIM_IDLE;
 static uint32_t    petAnimUntil  = 0;
 static uint32_t    lastPetHeadMs = 0;
+static uint32_t    lightFeedbackUntil = 0;
 static uint32_t    lastBubbleMs  = 0;
 static uint32_t    lastUptimeTickMs = 0;
 static char        speechText[48] = "出发每日远征吧!";
@@ -503,16 +511,53 @@ void returnHomeFromExpedition(uint32_t now) {
   curScreen = SCR_HOME;
 }
 
-void petKitty(uint32_t now) {
-  if (lastPetHeadMs && now - lastPetHeadMs < 8000) return;
+void showPettingFeedback(const char* message) {
+  sfx.playPurr();
+  setPetAnim(ANIM_HAPPY, 1800);
+  setSpeech(message, 2000);
+  for (uint8_t i = 0; i < 3; ++i) spawnParticle(80, 38, 0);
+}
+
+bool petKitty(uint32_t now, const char* message = "呼噜呼噜~") {
+  if (lastPetHeadMs && now - lastPetHeadMs < 8000) return false;
   lastPetHeadMs = now ? now : 1;
   engine.pet.mood = min<int>(100, engine.pet.mood + 8);
   storage.markDirty();
-  sfx.playPurr();
-  setPetAnim(ANIM_HAPPY, 1800);
-  setSpeech("呼噜呼噜~", 2000);
-  for (uint8_t i = 0; i < 3; ++i) spawnParticle(80, 38, 0);
+  showPettingFeedback(message);
   trackQuest(wp_growth::PET);
+  return true;
+}
+
+bool lightTouchHomeActive() {
+  return curScreen == SCR_HOME && !boxPlaying && !(engine.pet.flags & PET_FLAG_IN_BOX) &&
+         !(r37.flags & wp_rewards::LIGHT_TOUCH_OFF);
+}
+
+void handleLightTouchSample(int darkness, uint32_t now) {
+  const auto event = lightTouch.update(sensorLight, darkness, now, lightSampleSeq);
+  if (event == LIGHT_TOUCH_NONE) return;
+
+  const bool egg = engine.pet.stage == 0;
+  const bool coolingDown = beforeDeadline(now, lightFeedbackUntil);
+  if (event == LIGHT_TOUCH_RUB) {
+    const char* message = egg ? "蛋蛋暖洋洋~" : "呼噜呼噜~好舒服!";
+    if (!petKitty(now, message)) {
+      if (coolingDown) return;
+      showPettingFeedback(message);
+    }
+  } else if (event == LIGHT_TOUCH_PEEKABOO) {
+    if (coolingDown) return;
+    sfx.playSelect();
+    if (!egg) setPetAnim(ANIM_HAPPY, 1600);
+    setSpeech(egg ? "蛋晃了晃!" : "哇!找到你啦~", 2000);
+    for (uint8_t i = 0; i < (egg ? 2 : 3); ++i) spawnParticle(80, 38, 1);
+  } else {
+    sfx.playPurr();
+    setPetAnim(ANIM_SLEEP, 2600);
+    setSpeech("暖暖的好舒服~", 2600);
+    for (uint8_t i = 0; i < 2; ++i) spawnParticle(80, 38, 0);
+  }
+  lightFeedbackUntil = deadlineAfter(now, 1200);
 }
 
 // ---------------- Quiz / Rescue / Boss / Sprint / Syllable States ----------------
@@ -892,6 +937,8 @@ bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
   engine.cfg.activePack = vocab.activePackId;
   sfx.enabled = (engine.cfg.sound != 0);
   epochSyncedThisBoot = false;
+  lightTouch.reset();
+  lightNight.reset();
   loadShelfEvolution(true, hasExtension);
   prepareGrowthDay();
   if (!hasExtension) gp3.v35.dailyMiniFish = 0;
@@ -1483,12 +1530,16 @@ void renderHome(uint32_t now) {
     drawCardboardBoxPet(disp, 80, 78, now);
   } else {
     PetMoodAnim anim = petAnim;
+    int petX = 80;
     if (!beforeDeadline(now, petAnimUntil)) {
-      if (isNightMode) anim = ANIM_SLEEP;
+      if (lightTouchHomeActive() && lightTouch.isCovering(now)) {
+        anim = ANIM_HAPPY;
+        if (!engine.pet.stage) petX += (now / 120) % 2 ? 1 : -1;
+      } else if (isNightMode) anim = ANIM_SLEEP;
       else if (engine.pet.hunger < 25 || engine.pet.mood < 25) anim = ANIM_SAD;
       else anim = ANIM_IDLE;
     }
-    drawOwnPet(80, 77, engine.pet.stage, anim, now);
+    drawOwnPet(petX, 77, engine.pet.stage, anim, now);
   }
 
   if (friendActive && beforeDeadline(now, friendUntilMs)) {
@@ -1999,6 +2050,7 @@ void renderStats(uint32_t now) {
       "进入星空屏保",
       newItem,
       "传感器自检校准",
+      r37.flags & wp_rewards::LIGHT_TOUCH_OFF ? "光敏抚摸:关" : "光敏抚摸:开",
       "长按A清空存档"
     };
     int startIdx = max(0, min(menuIdx - 1, MENU_CNT - 4));
@@ -2129,6 +2181,7 @@ void renderEvolve(uint32_t now) {
 // ---------------- Logic Handlers ----------------
 void enterScreensaver(uint32_t now) {
   flushDirtySaves(now);
+  lightNight.reset();
   curScreen = SCR_SCREENSAVER;
   input.lockCross(now, 0);
   juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now);
@@ -2137,6 +2190,7 @@ void enterScreensaver(uint32_t now) {
 
 void exitScreensaver() {
   curScreen = SCR_HOME;
+  lightTouch.reset();
   sfx.playMove();
 }
 
@@ -2721,7 +2775,12 @@ void handleStats(uint32_t now) {
       } else if (menuIdx == 11) {
         lightCalStep = 0;
         curScreen = SCR_SENSOR_CAL;
-        updateSensors(now, false, true);
+        updateSensors(now, true, true);
+      } else if (menuIdx == 12) {
+        r37.flags ^= wp_rewards::LIGHT_TOUCH_OFF;
+        r37Dirty = true;
+        storage.markDirty();
+        flushDirtySaves(now);
       }
     }
   }
@@ -2742,6 +2801,7 @@ void handleStats(uint32_t now) {
     prepareRewardDay();
     loadShelfEvolution(false);
     epochSyncedThisBoot = false;
+    lightNight.reset();
     updateActiveSlotBoxes();
     gp3Dirty = true;
     sfx.enabled = true;
@@ -2779,6 +2839,7 @@ void handleSensorCal(uint32_t now) {
   gp3.v35.lightBrightAdc = lightCalBright;
   gp3.v35.lightDarkAdc = sample;
   gp3.v35.lightCalibrated = true;
+  lightNight.reset();
   v35Dirty = true;
   flushAllSaves(now, true);
   lightCalStep = v35Dirty ? 4 : 3;
@@ -3137,7 +3198,8 @@ void loop() {
     return;
   }
 
-  updateSensors(now, curScreen == SCR_BOSS, curScreen == SCR_SENSOR_CAL);
+  updateSensors(now, curScreen == SCR_HOME || curScreen == SCR_BOSS || curScreen == SCR_SENSOR_CAL,
+                curScreen == SCR_SENSOR_CAL);
   const uint32_t elapsed = now - lastFrameMs;
   if (elapsed >= 33 || (elapsed >= 12 && input.hasLatchedInput())) {
     lastFrameMs = now;
@@ -3149,6 +3211,7 @@ void loop() {
     juice.update(now, disp);
 
     const ScreenId previous = curScreen;
+    const bool wasBoxPlaying = boxPlaying;
     if (curScreen == SCR_HOME) startBox(now);
     if (boxPlaying) advanceBox(now);
     else handleFrame(now);
@@ -3157,6 +3220,9 @@ void loop() {
     if (curScreen == SCR_HOME) {
       if (dailySummaryDay) returnHomeFromExpedition(now);
       startBox(now);
+      if (previous != SCR_HOME || (wasBoxPlaying && !boxPlaying)) {
+        lightTouch.reset();
+      }
     }
     updateRewardUnlocks();
     if (curScreen != SCR_SCREENSAVER) renderFrame(now);

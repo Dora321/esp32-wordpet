@@ -18,10 +18,12 @@ static_assert(sizeof(RewardSaveV37) == 30, "r37 save layout changed");
 namespace wp_rewards {
 
 constexpr uint8_t BACKFILLED = 1, MILK_SHIELD_PENDING = 2, CAKE_BUFF_PENDING = 4;
+constexpr uint8_t LIGHT_TOUCH_OFF = 1 << 3;
 constexpr uint8_t TREASURE_FIRST = 1, TREASURE_SECOND = 2, GIFT_CHECKED = 4, CAKE_USED = 8;
 constexpr uint16_t ALL_TREASURES = 0xFFFF, NO_WORD = UINT16_MAX;
 
 inline bool validSave(const RewardSaveV37& r) {
+  // Flags are extensible; older readers also accept LIGHT_TOUCH_OFF.
   return r.ver == 1 && r.skinEquipped < 7 && (r.skinOwned & (1u << r.skinEquipped)) &&
          r.shards < 6 && r.dust < 5 && r.boxesPending <= 20 && r.feverGpToday <= 5 &&
          r.giftPity <= 6;
