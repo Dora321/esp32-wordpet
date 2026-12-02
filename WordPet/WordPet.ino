@@ -167,11 +167,15 @@ void cleanupExitedScreen(ScreenId previous);
 void enterAbout(ScreenId returnScreen);
 
 namespace CommercialCol {
-  constexpr uint16_t PAPER = rgb565(245, 239, 225);
-  constexpr uint16_t CARD = rgb565(233, 225, 209);
-  constexpr uint16_t INK = rgb565(39, 37, 31);
-  constexpr uint16_t MUTED = rgb565(99, 92, 80);
-  constexpr uint16_t ACCENT = rgb565(32, 91, 66);
+  constexpr uint16_t BG     = Col::PANEL_BG;
+  constexpr uint16_t BAR    = rgb565(18, 23, 38);
+  constexpr uint16_t CARD   = Col::PANEL_CARD;
+  constexpr uint16_t SEL    = Col::PANEL_SEL;
+  constexpr uint16_t INK    = Col::CREAM;
+  constexpr uint16_t MUTED  = Col::WARM_GRAY;
+  constexpr uint16_t ACCENT = Col::GOLD;
+  constexpr uint16_t PASS   = Col::GREEN;
+  constexpr uint16_t WARN   = Col::RED;
 }
 
 static ScreenId curScreen        = SCR_HOME;
@@ -1758,13 +1762,12 @@ void drawCrossAnswerCards(uint32_t now) {
 // ---------------- Renderers ----------------
 void renderHome(uint32_t now) {
   using namespace CommercialCol;
-  disp.fillRect(0, 0, SCREEN_W, 16, PAPER);
+  disp.fillRect(0, 0, SCREEN_W, 16, BAR);
+  disp.hline(0, 15, SCREEN_W, Col::BORDER);
   drawPixelArt(disp, 4, 4, ICON_FISH, 10, 7, 1, engine.pet.stage);
   char coinBuf[10];
   snprintf(coinBuf, sizeof(coinBuf), "%u", engine.pet.fish);
-  disp.drawAsciiStr(16, 5, coinBuf, INK, 1);
-  if (!sfx.enabled) disp.drawText(48, 2, "静", MUTED);
-  if (focusMode()) disp.drawText(62, 2, "专注", ACCENT);
+  disp.drawAsciiStr(16, 5, coinBuf, Col::YELLOW, 1);
 
   char rightBuf[20];
   const uint16_t due = engine.countUnansweredDueWords();
@@ -1773,24 +1776,43 @@ void renderHome(uint32_t now) {
   for (uint16_t i = 0; i < engine.vocabCount && newLeft < limit; ++i) {
     if (engine.words[i].box == 0 && !engine.firstAnsweredToday(i)) ++newLeft;
   }
-  if (due || newLeft) {
+  const bool todayDone = !due && !newLeft;
+  if (!todayDone) {
     snprintf(rightBuf, sizeof(rightBuf), "复%u新%u", due, newLeft);
   } else {
     strcpy(rightBuf, "今日OK");
   }
-  disp.drawText(157 - disp.measureUtf8(rightBuf), 2, rightBuf, ACCENT);
+  const int rightX = 157 - disp.measureUtf8(rightBuf);
+  disp.drawText(rightX, 2, rightBuf, todayDone ? PASS : ACCENT);
+
+  int tagX = 16 + static_cast<int>(strlen(coinBuf)) * 6 + 6;
+  char dayBuf[10];
+  snprintf(dayBuf, sizeof(dayBuf), "D%u", engine.day.studyDay);
+  const int dayW = static_cast<int>(strlen(dayBuf)) * 6;
+  if (tagX + dayW + 4 <= rightX) {
+    disp.drawAsciiStr(tagX, 5, dayBuf, Col::CYAN, 1);
+    tagX += dayW + 5;
+  }
+  if (!sfx.enabled && tagX + 14 <= rightX) {
+    disp.drawText(tagX, 2, "静", MUTED);
+    tagX += 14;
+  }
+  if (focusMode() && tagX + 26 <= rightX) {
+    disp.drawText(tagX, 2, "专注", Col::CYAN);
+  }
 
   drawPetRoom(16, 82, now);
 
-  const char* homeMessage = storageReadOnly ? "只读保护 上键查看" : speechText;
-  if (homeMessage[0]) {
+  const char* homeMessage = storageReadOnly ? "只读保护 上键查看"
+                          : (beforeDeadline(now, speechUntil) && speechText[0]) ? speechText
+                          : nullptr;
+  if (homeMessage) {
     int tw = disp.measureUtf8(homeMessage);
     int bw = min(152, tw + 10);
     int bx = (SCREEN_W - bw) / 2;
-    disp.fillRoundRect(bx, 18, bw, 16, Col::CREAM);
-    disp.roundRect(bx, 18, bw, 16, Col::DARK_TEXT);
-    disp.fillRect(78, 33, 4, 3, Col::CREAM);
-    disp.drawText(bx + (bw - tw) / 2, 20, homeMessage, storageReadOnly ? Col::RED : Col::DARK_TEXT);
+    disp.fillRoundRect(bx, 18, bw, 16, storageReadOnly ? Col::DARK_RED : Col::PANEL_BG);
+    disp.roundRect(bx, 18, bw, 16, storageReadOnly ? Col::RED : Col::GOLD);
+    disp.drawText(bx + (bw - tw) / 2, 20, homeMessage, storageReadOnly ? Col::WHITE : Col::CREAM);
   }
 
   if (engine.pet.flags & PET_FLAG_IN_BOX) {
@@ -1815,8 +1837,9 @@ void renderHome(uint32_t now) {
     friendActive = false;
   }
   if (!focusMode() && gp3.isBossReady(engine)) {
-    disp.fillRoundRect(5, 38, 34, 14, ACCENT);
-    disp.drawAsciiStr(10, 42, "BOSS", PAPER, 1);
+    disp.fillRoundRect(5, 38, 34, 14, Col::DARK_RED);
+    disp.roundRect(5, 38, 34, 14, Col::RED);
+    disp.drawAsciiStr(10, 42, "BOSS", Col::YELLOW, 1);
   }
   if (g35.plaqueLevel) {
     char plaque[16];
@@ -1838,13 +1861,16 @@ void renderHome(uint32_t now) {
 
   drawNextGoal();
 
-  disp.fillRect(0, 109, SCREEN_W, 19, PAPER);
-  disp.hline(0, 109, SCREEN_W, CARD);
+  disp.fillRect(0, 109, SCREEN_W, 19, BAR);
+  disp.hline(0, 109, SCREEN_W, Col::BORDER);
   const char* TABS[4] = {"学习", "练习", "小屋", "档案"};
   for (int i = 0; i < 4; ++i) {
     int tx = i * 40;
-    if (i == homeTab) disp.fillRoundRect(tx + 2, 111, 36, 16, ACCENT);
-    disp.drawText(tx + 8, 113, TABS[i], i == homeTab ? PAPER : INK);
+    if (i == homeTab) {
+      disp.fillRoundRect(tx + 2, 111, 36, 16, SEL);
+      disp.roundRect(tx + 2, 111, 36, 16, ACCENT);
+    }
+    disp.drawText(tx + 8, 113, TABS[i], i == homeTab ? Col::YELLOW : MUTED);
   }
 }
 
@@ -2226,8 +2252,9 @@ void renderShop(uint32_t now) {
     int tw = disp.measureUtf8(speechText);
     const int width = min(152, tw + 8);
     const int x = SCREEN_W - width - 4;
-    disp.fillRoundRect(x, 4, width, 15, Col::CREAM);
-    disp.drawText(x + 4, 6, speechText, Col::DARK_TEXT);
+    disp.fillRoundRect(x, 4, width, 15, Col::PANEL_BG);
+    disp.roundRect(x, 4, width, 15, Col::GOLD);
+    disp.drawText(x + 4, 6, speechText, Col::CREAM);
   }
 
   PetMoodAnim anim = (beforeDeadline(now, petAnimUntil)) ? petAnim : (isNightMode ? ANIM_SLEEP : ANIM_IDLE);
@@ -2306,21 +2333,23 @@ void renderShop(uint32_t now) {
 
 void drawCommercialHeader(const char* title) {
   using namespace CommercialCol;
-  disp.clear(PAPER);
-  disp.fillRect(0, 0, SCREEN_W, 17, CARD);
-  disp.drawText(6, 3, title, INK);
+  disp.clear(BG);
+  disp.fillRect(0, 0, SCREEN_W, 16, CARD);
+  disp.hline(0, 16, SCREEN_W, Col::BORDER);
+  disp.drawText(6, 2, title, Col::YELLOW);
 }
 
 void drawCommercialChoice(int x, int y, int width, const char* label, bool selected) {
   using namespace CommercialCol;
-  disp.fillRoundRect(x, y, width, 17, selected ? ACCENT : CARD);
-  disp.drawText(x + 5, y + 2, label, selected ? PAPER : INK);
+  disp.fillRoundRect(x, y, width, 17, selected ? SEL : CARD);
+  disp.roundRect(x, y, width, 17, selected ? ACCENT : Col::BORDER);
+  disp.drawText(x + 5, y + 2, label, selected ? Col::YELLOW : INK);
 }
 
 void renderPractice(uint32_t now) {
   using namespace CommercialCol;
   drawCommercialHeader("练习室");
-  if (focusMode()) disp.drawText(128, 3, "专注", ACCENT);
+  if (focusMode()) disp.drawText(128, 2, "专注", Col::CYAN);
   static constexpr const char* LABELS[] = {
     "闪卡预习", "错词5词战", "自由练习", "7日魔王战", "真假快答", "音节拼图", "双机对战"
   };
@@ -2332,7 +2361,7 @@ void renderPractice(uint32_t now) {
     drawCommercialChoice(5, 22 + (i - first) * 21, 150, LABELS[i], i == practiceIdx);
   }
   if (beforeDeadline(now, speechUntil) && speechText[0]) {
-    disp.drawTextCentered(113, speechText, MUTED);
+    disp.drawTextCentered(113, speechText, Col::GOLD);
   } else {
     disp.drawTextCentered(113, "上下选 A进 B返回", MUTED);
   }
@@ -2344,7 +2373,7 @@ void renderOnboard(uint32_t now) {
   drawCommercialHeader(TITLES[onboardStep]);
   char step[8];
   snprintf(step, sizeof(step), "%u/3", onboardStep + 1u);
-  disp.drawText(134, 3, step, MUTED);
+  disp.drawText(134, 2, step, Col::CYAN);
   if (onboardStep == 0) {
     static constexpr const char* LABELS[] = {"5 轻松", "10 标准", "15 进阶", "20 冲刺"};
     for (uint8_t i = 0; i < wp_commercial::PACE_COUNT; ++i) {
@@ -2361,14 +2390,14 @@ void renderOnboard(uint32_t now) {
     if (onboardStep == 1) {
       char name[32];
       snprintf(name, sizeof(name), "<  %s  >", wp_commercial::PET_NAMES[onboardName]);
-      disp.drawTextCentered(84, name, ACCENT);
+      disp.drawTextCentered(84, name, Col::YELLOW);
     } else {
-      disp.drawTextCentered(81, "方向键选答案", ACCENT);
+      disp.drawTextCentered(81, "方向键选答案", Col::YELLOW);
       disp.drawTextCentered(96, "A不会  B返回", INK);
     }
   }
   const char* hint = onboardStep == 2 ? "A开始  B跳过" : "A下一步  B跳过";
-  disp.drawTextCentered(113, onboardSaveFailed ? "保存失败 请重试" : hint, MUTED);
+  disp.drawTextCentered(113, onboardSaveFailed ? "保存失败 请重试" : hint, onboardSaveFailed ? WARN : MUTED);
 }
 
 void renderAbout() {
@@ -2399,9 +2428,9 @@ void renderAbout() {
   disp.drawText(98, 35, line, INK);
   snprintf(line, sizeof(line), "堆内存:%u KB", static_cast<unsigned>(ESP.getFreeHeap() / 1024));
   disp.drawText(6, 50, line, INK);
-  disp.drawTextWrapped2Lines(4, 60, 152, 26, vocab.packName, ACCENT);
+  disp.drawTextWrapped2Lines(4, 62, 152, 26, vocab.packName, Col::CYAN);
   if (storageReadOnly) {
-    disp.drawTextCentered(87, "只读:本次学习不写盘", Col::DARK_RED);
+    disp.drawTextCentered(87, "只读:本次学习不写盘", WARN);
     disp.drawTextCentered(101, "用电脑USB导出/修复", INK);
   }
   disp.drawTextCentered(114, "长按A+B自检", MUTED);
@@ -2427,48 +2456,49 @@ void renderFactoryQa() {
       const int x = 11 + (i % 3) * 48;
       const int y = 41 + (i / 3) * 31;
       const bool pressed = qaKeys & (1u << KEYS[i]);
-      disp.fillRoundRect(x, y, 42, 26, pressed ? ACCENT : CARD);
-      disp.drawText(x + (42 - disp.measureUtf8(LABELS[i])) / 2, y + 7, LABELS[i], pressed ? PAPER : INK);
+      disp.fillRoundRect(x, y, 42, 26, pressed ? Col::DARK_GREEN : CARD);
+      disp.roundRect(x, y, 42, 26, pressed ? PASS : Col::BORDER);
+      disp.drawText(x + (42 - disp.measureUtf8(LABELS[i])) / 2, y + 7, LABELS[i], pressed ? Col::WHITE : INK);
     }
     disp.drawTextCentered(113, "长按B退出", MUTED);
     return;
   }
   char line[32];
   disp.drawText(6, 23, "屏幕/按键", INK);
-  disp.drawText(122, 23, "PASS", ACCENT);
+  disp.drawText(122, 23, "PASS", PASS);
   disp.drawText(6, 39, "蜂鸣器三音", INK);
   disp.drawText(122, 39, qaBuzzerRunning ? "..." : qaBuzzerOk ? "PASS" : "FAIL",
-                qaBuzzerRunning || qaBuzzerOk ? ACCENT : Col::DARK_RED);
+                qaBuzzerRunning ? ACCENT : qaBuzzerOk ? PASS : WARN);
   snprintf(line, sizeof(line), "光敏ADC %d", sensorLight);
   disp.drawText(6, 55, line, INK);
   const bool lightOk = sensorLight > 0 && sensorLight < 4095;
-  disp.drawText(122, 55, lightOk ? "PASS" : "CHECK", lightOk ? ACCENT : Col::DARK_RED);
+  disp.drawText(122, 55, lightOk ? "PASS" : "CHECK", lightOk ? PASS : WARN);
   snprintf(line, sizeof(line), "NTC %d", sensorTempAdc);
   const int adcWidth = disp.measureUtf8(line);
   disp.drawText(6, 71, line, INK);
   if (sensorTempValid) {
     snprintf(line, sizeof(line), "%.1fC", sensorTempC);
-    disp.drawText(12 + adcWidth, 71, line, INK);
+    disp.drawText(12 + adcWidth, 71, line, Col::CYAN);
   }
-  disp.drawText(122, 71, sensorTempValid ? "PASS" : "CHECK", sensorTempValid ? ACCENT : Col::DARK_RED);
+  disp.drawText(122, 71, sensorTempValid ? "PASS" : "CHECK", sensorTempValid ? PASS : WARN);
   if (deviceMacValid) snprintf(line, sizeof(line), "Wi-Fi MAC %02X%02X", deviceMac[4], deviceMac[5]);
   else strcpy(line, "Wi-Fi MAC --");
   disp.drawText(6, 87, line, INK);
-  disp.drawText(122, 87, deviceMacValid ? "PASS" : "FAIL", deviceMacValid ? ACCENT : Col::DARK_RED);
+  disp.drawText(122, 87, deviceMacValid ? "PASS" : "FAIL", deviceMacValid ? PASS : WARN);
   disp.drawTextCentered(113, "A重播 长按B退出", MUTED);
 }
 
 void renderResetConfirm(uint32_t now) {
   using namespace CommercialCol;
   drawCommercialHeader("清空存档");
-  disp.drawTextCentered(28, "将清空宠物/词盒/宝物", Col::DARK_RED);
+  disp.drawTextCentered(28, "将清空宠物/词盒/宝物", WARN);
   disp.drawTextCentered(46, "已装词书文件保留", INK);
   drawCommercialChoice(7, 68, 62, "取消", !resetConfirmation.selected());
   drawCommercialChoice(78, 68, 75, "确认清空", resetConfirmation.selected());
   if (resetConfirmation.selected()) {
     const uint32_t held = min(resetConfirmation.heldMs(now), wp_commercial::CONFIRM_HOLD_MS);
     const uint32_t percent = held * 100 / wp_commercial::CONFIRM_HOLD_MS;
-    drawProgressBar(20, 95, 120, 7, percent, Col::DARK_RED, CARD);
+    drawProgressBar(20, 95, 120, 7, percent, WARN, CARD);
   }
   disp.drawTextCentered(113, resetConfirmation.selected() ? "长按A 1.5秒清空" : "右键选择  B返回", MUTED);
 }
@@ -2476,15 +2506,12 @@ void renderResetConfirm(uint32_t now) {
 void renderStats(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   const char* titles[] = {"每日任务", "成长与词盒", "图鉴", "设置与设备"};
-  if (statsPage == 3) {
-    drawCommercialHeader(titles[3]);
-  } else {
-    disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
-    disp.drawText(4, 2, titles[statsPage], Col::YELLOW);
-  }
+  disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
+  disp.hline(0, 16, SCREEN_W, Col::BORDER);
+  disp.drawText(4, 2, titles[statsPage], Col::YELLOW);
   char pg[10];
   snprintf(pg, sizeof(pg), "<%d/4>", statsPage + 1);
-  disp.drawAsciiStr(122, 4, pg, statsPage == 3 ? CommercialCol::MUTED : Col::CYAN, 1);
+  disp.drawAsciiStr(122, 4, pg, Col::CYAN, 1);
 
   if (statsPage == 0) {
     for (int i = 0; i < 3; ++i) {
@@ -3980,12 +4007,13 @@ void setup() {
   if (cacheReleased) vocab.reloadRamCacheAfterRadio();
   initCompanionHooks();
 
-  disp.clear(CommercialCol::PAPER);
-  drawOwnPet(80, 65, engine.pet.stage, ANIM_HAPPY, millis());
-  disp.drawTextCentered(76, "WordPet 词宠 v4.0", CommercialCol::INK);
+  disp.clear(Col::PANEL_BG);
+  disp.roundRect(4, 4, SCREEN_W - 8, SCREEN_H - 8, Col::BORDER);
+  drawOwnPet(80, 62, engine.pet.stage, ANIM_HAPPY, millis());
+  disp.drawTextCentered(74, "WordPet 词宠 v4.0", Col::YELLOW);
   char subtitle[48];
   snprintf(subtitle, sizeof(subtitle), "%s / %s", petName(), vocab.packName);
-  disp.drawTextWrapped2Lines(4, 95, 152, 26, subtitle, CommercialCol::ACCENT);
+  disp.drawTextWrapped2Lines(6, 93, 148, 26, subtitle, Col::CYAN);
   disp.show();
   if (sfx.enabled && !storageReadOnly) sfx.playBoot();
 
