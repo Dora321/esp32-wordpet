@@ -34,7 +34,8 @@ constexpr int PIN_TEMP_ADC  = 39;
 
 static int      sensorLight  = 2000;
 static int      sensorTempAdc = 0;
-static float    sensorTempC  = 24.0f;
+static float    sensorTempC  = NAN;
+static bool     sensorTempValid = false;
 static bool     isNightMode  = false;
 static uint32_t lastLightMs = 0, lastSlowSensorMs = 0, lightSampleSeq = 0;
 static uint16_t sensorLightMv = 0, sensorTempMv = 0;
@@ -44,11 +45,13 @@ static bool     epochSyncedThisBoot = false;
 static GameplayV3 gp3;
 static LightTouchDetector lightTouch;
 static LightNightDebounce lightNight;
+static WarmthDetector warmth;
 
 uint32_t currentEpoch(uint32_t nowMs);
 int16_t currentTimezone();
 bool lightTouchHomeActive();
 void handleLightTouchSample(int darkness, uint32_t now);
+void handleWarmthSample(uint32_t now);
 
 void initSensors() {
   analogReadResolution(12);
@@ -86,14 +89,19 @@ void updateSensors(uint32_t now, bool fastLight, bool diagnostics) {
     sensorLightMv = analogReadMilliVolts(PIN_LIGHT_ADC);
     sensorTempMv = analogReadMilliVolts(PIN_TEMP_ADC);
   }
+  const bool wasTempValid = sensorTempValid;
+  sensorTempValid = false;
   if (sensorTempAdc > 50 && sensorTempAdc < 4045) {
     float v = sensorTempAdc * (3.3f / 4095.0f);
     float r = 10000.0f * v / (3.3f - v);
     float temp = 1.0f / (logf(r / 10000.0f) / 3950.0f + 1.0f / 298.15f) - 273.15f;
-    if (temp > -20.0f && temp < 80.0f) {
-      sensorTempC = sensorTempC * 0.7f + temp * 0.3f;
+    if (temp >= -20.0f && temp <= 80.0f) {
+      sensorTempValid = true;
+      sensorTempC = wasTempValid ? sensorTempC * 0.7f + temp * 0.3f : temp;
     }
   }
+  if (!sensorTempValid) sensorTempC = NAN;
+  handleWarmthSample(now);
 }
 
 // ---------------- Core Subsystems ----------------
@@ -102,6 +110,10 @@ static SoundEngine    sfx;
 static InputV2        input;
 static JuiceEngine    juice;
 static VocabProvider  vocab;
+static DeskScreensaver deskSaver;
+static VocabView       deskWord{};
+static uint32_t        deskPackCrc = 0;
+static uint8_t         deskPackId = 0;
 alignas(WordPetEngine) static uint8_t engineMem[sizeof(WordPetEngine)];
 static WordPetEngine& engine = *reinterpret_cast<WordPetEngine*>(engineMem);
 // Storage snapshot defaults are also constructed in RAM instead of copied from flash.
@@ -143,7 +155,7 @@ enum ScreenId : uint8_t {
 };
 void endRadioIfExited(ScreenId previous);
 
-static constexpr int MENU_CNT = 14;
+static constexpr int MENU_CNT = 15;
 
 static ScreenId curScreen        = SCR_HOME;
 static int      homeTab          = 0; // 0=远征/救援, 1=闪卡, 2=商店, 3=图鉴
@@ -561,12 +573,26 @@ void handleLightTouchSample(int darkness, uint32_t now) {
     setSpeech(egg ? "蛋晃了晃!" : "哇!找到你啦~", 2000);
     for (uint8_t i = 0; i < (egg ? 2 : 3); ++i) spawnParticle(80, 38, 1);
   } else {
+    if (warmth.warmedThisCover()) return;
     sfx.playPurr();
     setPetAnim(ANIM_SLEEP, 2600);
     setSpeech("暖暖的好舒服~", 2600);
     for (uint8_t i = 0; i < 2; ++i) spawnParticle(80, 38, 0);
   }
   lightFeedbackUntil = deadlineAfter(now, 1200);
+}
+
+void handleWarmthSample(uint32_t now) {
+  const bool covering = lightTouchHomeActive() && lightTouch.isCovering(now);
+  if (!warmth.update(covering, sensorTempValid, sensorTempC, now)) return;
+  const bool egg = engine.pet.stage == 0;
+  setSpeech(egg ? "手心暖呼呼~" : "手心好暖喵~", 2200);
+  if (!egg) {
+    setPetAnim(ANIM_HAPPY, 2200);
+    sfx.playPurr();
+  }
+  for (uint8_t i = 0; i < 3; ++i) spawnParticle(80, 38, egg ? 1 : 0);
+  lightFeedbackUntil = deadlineAfter(now, 2200);
 }
 
 // ---------------- Quiz / Rescue / Boss / Sprint / Syllable States ----------------
@@ -579,6 +605,7 @@ struct QuizView {
   uint8_t      slotToOpt[4] = {0, 1, 2, 3};
   uint8_t      correctSlot = 0;
   bool         fallbackList = false;
+  bool         recallHidden = false;
   int          listCursor = 0;
 
   bool         answered = false;
@@ -664,6 +691,7 @@ void buildCrossQuestionForWord(uint16_t wordIdx, QuestionType qType, uint32_t (*
   const auto getWord = [builtInOnly](uint16_t idx, VocabView& word) {
     return builtInOnly ? VocabProvider::getBuiltInWord(idx, word) : vocab.getWord(idx, word);
   };
+  qv.recallHidden = false;
   qv.wordIdx = wordIdx;
   getWord(wordIdx, qv.word);
   qv.qType = qType;
@@ -755,6 +783,8 @@ void prepareCurrentQuestion(uint32_t now) {
   qv.treasureBit = engine.mode == WordPetEngine::DAILY_EXPEDITION && !item->isRequeue
       ? treasureTargets.at(engine.itemIndex, r37.dailyBits) : 0;
   buildCrossQuestionForWord(item->wordIdx, engine.currentQuestionType(), wpRng, now);
+  qv.recallHidden = RecallMode::shouldHide(r37.flags & wp_rewards::RECALL_MODE_ON, item->isNew,
+                                         engine.words[item->wordIdx].box, qv.qType);
 }
 
 // ---------------- Companion Protocol Hooks (WebSerial + SoftAP) ----------------
@@ -1064,9 +1094,10 @@ bool beginDailyExpedition(uint32_t now, bool consumeSnackBuff) {
 }
 
 bool beginFreePractice(bool wrongOnly, uint32_t now) {
-  uint16_t n = engine.startFreePractice(vocab.wordCount, wrongOnly, wpRng);
+  const uint16_t n = wrongOnly ? engine.startWeakFiveChallenge(vocab.wordCount, wpRng)
+                               : engine.startFreePractice(vocab.wordCount, false, wpRng);
   if (n == 0) {
-    setSpeech(wrongOnly ? "暂无薄弱词!" : "暂无词库!", 2500);
+    setSpeech(wrongOnly ? "暂无顽固错词!" : "暂无词库!", 2500);
     curScreen = SCR_HOME;
     return false;
   }
@@ -1092,9 +1123,7 @@ SummaryActionState computeSummaryActions() {
     state.remainingDaily = engine.countUnansweredDueWords() + unseen;
     state.canReinforce = learned > 0;
   } else {
-    state.canContinueFree = vocab.wordCount > 0 && (!state.wrongOnly ||
-        std::any_of(engine.words, engine.words + vocab.wordCount,
-                    [](const WordState& word) { return word.lapses > 0; }));
+    state.canContinueFree = state.wrongOnly ? engine.weakFive.total > 0 : vocab.wordCount > 0;
   }
   return state;
 }
@@ -1671,6 +1700,14 @@ void renderNewIntro(uint32_t now) {
   disp.drawTextCentered(111, "按A迎战  B返回", pulse ? Col::YELLOW : Col::CREAM);
 }
 
+void drawQuizPetFx(uint32_t now) {
+  if (!engine.pet.stage) {
+    disp.fillRect(11, 113, 24, 13, Col::PANEL_CARD);
+    WordPetArt::drawGrowingEgg(disp, 23, 124, currentEggProgress(), now, 1);
+  }
+  juice.drawQuizFx(disp, now);
+}
+
 void renderQuiz(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   bool feverActive = beforeDeadline(now, qv.feverUntil);
@@ -1710,16 +1747,23 @@ void renderQuiz(uint32_t now) {
     disp.drawText(6, 27, qv.word.cnShort, Col::CYAN);
   }
 
+  if (qv.recallHidden) {
+    disp.fillRoundRect(8, 48, 144, 52, Col::PANEL_CARD);
+    disp.roundRect(8, 48, 144, 52, Col::BORDER);
+    disp.drawTextCentered(57, "先在心里回想", Col::CREAM);
+    disp.drawTextCentered(78, "按A亮选项  B退出", Col::WARM_GRAY);
+    juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now,
+                            feverActive, feverPct, nullptr, Col::WARM_GRAY);
+    drawQuizPetFx(now);
+    return;
+  }
+
   drawCrossAnswerCards(now);
   juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, feverActive, feverPct,
                           qv.exitRequested ? "再按B退出远征" :
                               (qv.answered ? qv.statusMsg : (qv.fallbackList ? LIST_QUIZ_HINT : CROSS_QUIZ_HINT)),
                           qv.exitRequested ? Col::YELLOW : qv.statusCol);
-  if (!engine.pet.stage) {
-    disp.fillRect(11, 113, 24, 13, Col::PANEL_CARD);
-    WordPetArt::drawGrowingEgg(disp, 23, 124, currentEggProgress(), now, 1);
-  }
-  juice.drawQuizFx(disp, now);
+  drawQuizPetFx(now);
 }
 
 void renderRescue(uint32_t now) {
@@ -1855,10 +1899,15 @@ void renderSummary(uint32_t now) {
   const ExpeditionSummary& summary = engine.summary;
   const uint32_t elapsed = min<uint32_t>(now - summaryStartMs, 1000);
   disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
-  disp.drawTextCentered(2, "远征结算", Col::YELLOW);
+  char line[38];
+  if (engine.weakFive.total) {
+    snprintf(line, sizeof(line), "独立想起 %u/5", engine.weakFive.independentHits);
+    disp.drawTextCentered(2, line, Col::YELLOW);
+  } else {
+    disp.drawTextCentered(2, "远征结算", Col::YELLOW);
+  }
   drawOwnPet(32, 70, engine.pet.stage, ANIM_HAPPY, now);
 
-  char line[38];
   snprintf(line, sizeof(line), "答对 %u/%u", summary.correct, summary.answered);
   disp.drawText(63, 21, line, Col::GREEN);
   snprintf(line, sizeof(line), "新学%u 升盒%u", summary.newLearned, summary.promoted);
@@ -2108,11 +2157,12 @@ void renderStats(uint32_t now) {
       "Wi-Fi家长模式",
       "双机联机(ESP-NOW)",
       "自由练习(全词库)",
-      "薄弱词强化练习",
-      "进入星空屏保",
+      "错词5词战",
+      "桌面词卡时钟",
       newItem,
       "传感器自检校准",
       r37.flags & wp_rewards::LIGHT_TOUCH_OFF ? "光敏抚摸:关" : "光敏抚摸:开",
+      r37.flags & wp_rewards::RECALL_MODE_ON ? "先回想:开" : "先回想:关",
       "长按A清空存档"
     };
     int startIdx = max(0, min(menuIdx - 1, MENU_CNT - 4));
@@ -2146,8 +2196,8 @@ void renderSensorCal() {
   disp.drawText(5, 25, line, Col::CYAN);
   snprintf(line, sizeof(line), "Temp(39) %d %umV", sensorTempAdc, sensorTempMv);
   disp.drawText(5, 41, line, Col::CYAN);
-  snprintf(line, sizeof(line), "室温 %.1f C", sensorTempC);
-  disp.drawText(5, 57, line, Col::CREAM);
+  if (sensorTempValid) snprintf(line, sizeof(line), "温度: %.1f C", sensorTempC);
+  disp.drawText(5, 57, sensorTempValid ? line : "温度: 暂无读数", Col::CREAM);
   snprintf(line, sizeof(line), "%s 亮:%u 暗:%u", gp3.v35.lightCalibrated ? "已校准" : "未校准",
            gp3.v35.lightBrightAdc, gp3.v35.lightDarkAdc);
   disp.drawText(5, 73, line, Col::CREAM);
@@ -2231,29 +2281,96 @@ void renderMulti(uint32_t now) {
 
 void renderEvolve(uint32_t now) {
   disp.clear(Col::SKY_NIGHT);
-  for (int i = 0; i < 12; ++i) {
-    int sx = (i * 37 + (now / 40)) % (SCREEN_W - 8);
-    int sy = (i * 23 + (i % 3) * 15) % (SCREEN_H - 20);
-    if (((now / 150) + i) % 2 == 0) drawPixelArt(disp, sx, sy, ICON_STAR, 7, 7, 1, 3);
+  const uint32_t elapsed = now - evolveStartMs;
+  const bool hatching = evolveFromStage == 0 && evolveToStage == 1;
+  if (hatching && elapsed < 600) {
+    static constexpr int8_t Shake[] = {-4, 5, -7, 7, -3, 5};
+    const int x = 64 + Shake[(elapsed / 42) % (sizeof(Shake) / sizeof(Shake[0]))];
+    const int y = 50 - (elapsed / 84 % 2) * 2;
+    drawPixelArt(disp, x, y, SPR_EGG, 16, 16, 2, 0);
+    const auto crack = [&](int x0, int y0, int x1, int y1) {
+      disp.drawLine(x + x0, y + y0, x + x1, y + y1, WordPetArt::Ink);
+      disp.drawLine(x + x0, y + y0 + 1, x + x1, y + y1 + 1, Col::GOLD);
+    };
+    crack(6, 12, 10, 14);
+    crack(10, 14, 13, 8);
+    crack(13, 8, 17, 10);
+    crack(15, 23, 19, 18);
+    crack(19, 18, 22, 21);
+    crack(22, 21, 27, 16);
+  } else if (hatching) {
+    const int burstAge = static_cast<int>(elapsed - 600);
+    if (burstAge < 590) {
+      static constexpr int8_t Rays[][2] = {
+        {-51, -5}, {-44, -26}, {-29, -37}, {-9, -44}, {14, -40},
+        {37, -33}, {51, -13}, {45, 17}, {-39, 19}
+      };
+      if (burstAge < 100) disp.fillCircle(80, 64, 22, Col::CREAM);
+      for (const auto& ray : Rays) {
+        const int x = 80 + ray[0] / 3 + ray[0] * burstAge / 800;
+        const int y = 64 + ray[1] / 3 + ray[1] * burstAge / 800;
+        if (burstAge < 390) drawPixelArt(disp, x - 3, y - 3, ICON_STAR, 7, 7, 1, 3);
+        else WordPetArt::sparkle(disp, x, y, Col::GOLD);
+      }
+    }
+    drawOwnPet(80, 82, evolveToStage, ANIM_HAPPY, now);
+  } else {
+    for (int i = 0; i < 12; ++i) {
+      int sx = (i * 37 + (now / 40)) % (SCREEN_W - 8);
+      int sy = (i * 23 + (i % 3) * 15) % (SCREEN_H - 20);
+      if (((now / 150) + i) % 2 == 0) drawPixelArt(disp, sx, sy, ICON_STAR, 7, 7, 1, 3);
+    }
+    const bool flashOld = elapsed < 1200 && (now / 120 % 2) == 0;
+    drawOwnPet(80, 82, flashOld ? evolveFromStage : evolveToStage, ANIM_HAPPY, now);
   }
   disp.drawTextCentered(8, "恭喜!宠物进化啦!", Col::YELLOW);
-  bool flashOld = ((now - evolveStartMs) < 1200) && (((now / 120) % 2) == 0);
-  drawOwnPet(80, 82, flashOld ? evolveFromStage : evolveToStage, ANIM_HAPPY, now);
 
-  char msg[36];
-  snprintf(msg, sizeof(msg), "新形态: %s", getBranchName(engine.pet.branch, evolveToStage));
-  disp.drawTextCentered(90, msg, Col::CYAN);
-  if (now - evolveStartMs > 1200) disp.drawTextCentered(110, "按A继续冒险", Col::CREAM);
+  if (!hatching || elapsed >= 600) {
+    char msg[36];
+    snprintf(msg, sizeof(msg), "新形态: %s", getBranchName(engine.pet.branch, evolveToStage));
+    disp.drawTextCentered(90, msg, Col::CYAN);
+  }
+  if (elapsed > 1200) disp.drawTextCentered(110, "按A继续冒险", Col::CREAM);
 }
 
 // ---------------- Logic Handlers ----------------
+void loadDeskWord() {
+  deskWord = {};
+  if (vocab.wordCount) vocab.getWord(deskSaver.index(), deskWord);
+}
+
+void resetDeskCards(uint32_t now) {
+  deskPackId = vocab.activePackId;
+  deskPackCrc = vocab.packCrc;
+  deskSaver.begin(engine.words, vocab.wordCount, now);
+  loadDeskWord();
+}
+
+void renderDeskScreen(uint32_t now) {
+  char clock[16];
+  const char* stageName = nullptr;
+  if (epochSyncedThisBoot) {
+    const int32_t localMinutes = static_cast<int32_t>(currentEpoch(now) / 60) + currentTimezone();
+    const int minute = (localMinutes % 1440 + 1440) % 1440;
+    snprintf(clock, sizeof(clock), "%02d:%02d", minute / 60, minute % 60);
+  } else {
+    snprintf(clock, sizeof(clock), "DAY %u", engine.day.studyDay);
+    stageName = getBranchName(engine.pet.branch, engine.pet.stage);
+  }
+  const char* meaning = nullptr;
+  if (deskSaver.flipped()) meaning = deskWord.cnFull[0] ? deskWord.cnFull : deskWord.cnShort;
+  juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now,
+                        clock, stageName, deskWord.en, deskWord.pos, meaning);
+  disp.show(now);
+}
+
 void enterScreensaver(uint32_t now) {
   flushDirtySaves(now);
   lightNight.reset();
   curScreen = SCR_SCREENSAVER;
   input.lockCross(now, 0);
-  juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now);
-  disp.show(now);
+  resetDeskCards(now);
+  renderDeskScreen(now);
 }
 
 void exitScreensaver() {
@@ -2485,7 +2602,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
 
 void handleQuiz(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    if (qv.exitRequested && now - qv.exitRequestedAt <= 2000) {
+    if (qv.recallHidden || (qv.exitRequested && now - qv.exitRequestedAt <= 2000)) {
       sfx.playBack(); engine.cancelExpedition(); returnHomeFromExpedition(now); return;
     }
     qv.exitRequested = true;
@@ -2494,6 +2611,15 @@ void handleQuiz(uint32_t now) {
   }
   if (qv.exitRequested && now - qv.exitRequestedAt <= 2000) return;
   qv.exitRequested = false;
+  if (qv.recallHidden) {
+    if (input.justPressed(BTN_A)) {
+      qv.recallHidden = false;
+      qv.questionShownAt = now;
+      input.lockCross(now, 200);
+      sfx.playSelect();
+    }
+    return;
+  }
   const bool pressedA = now - qv.questionShownAt >= 400 && input.justPressed(BTN_A);
   if (qv.answered) {
     uint32_t waitMs = qv.wasCorrect ? 650 : 1250;
@@ -2845,8 +2971,8 @@ void handleStats(uint32_t now) {
         lightCalStep = 0;
         curScreen = SCR_SENSOR_CAL;
         updateSensors(now, true, true);
-      } else if (menuIdx == 12) {
-        r37.flags ^= wp_rewards::LIGHT_TOUCH_OFF;
+      } else if (menuIdx == 12 || menuIdx == 13) {
+        r37.flags ^= menuIdx == 12 ? wp_rewards::LIGHT_TOUCH_OFF : wp_rewards::RECALL_MODE_ON;
         r37Dirty = true;
         storage.markDirty();
         flushDirtySaves(now);
@@ -3291,16 +3417,26 @@ void loop() {
   flushAllSaves(now, false);
 
   if (curScreen == SCR_SCREENSAVER) {
-    if (input.hasLatchedInput()) {
+    if (input.justPressed(BTN_B)) {
       exitScreensaver();
-      input.consumeFrame();
       disp.setOffset(0, 0);
       renderFrame(now);
       lastFrameMs = now;
-    } else if (juice.screensaverFrameDue(now)) {
-      juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now);
-      disp.show(now);
+    } else {
+      if (deskPackId != vocab.activePackId || deskPackCrc != vocab.packCrc) resetDeskCards(now);
+      const bool previous = input.justPressed(BTN_LEFT) || input.justPressed(BTN_UP);
+      const bool next = input.justPressed(BTN_RIGHT) || input.justPressed(BTN_DOWN);
+      if (previous || next) {
+        deskSaver.step(engine.words, vocab.wordCount, !previous, now);
+        loadDeskWord();
+      } else if (input.justPressed(BTN_A)) {
+        deskSaver.flip(now);
+      } else if (deskSaver.tick(engine.words, vocab.wordCount, now)) {
+        loadDeskWord();
+      }
+      if (juice.screensaverFrameDue(now)) renderDeskScreen(now);
     }
+    input.consumeFrame();
     delay(4);
     return;
   }

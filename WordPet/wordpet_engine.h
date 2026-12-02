@@ -6,6 +6,8 @@
 #include <initializer_list>
 #include <limits>
 
+#include "study_v38.h"
+
 static constexpr uint16_t WP_MAX_WORDS = 1024;
 static constexpr uint8_t LEITNER_INTERVALS[8] = {0, 1, 2, 4, 7, 14, 30, 60};
 
@@ -53,7 +55,6 @@ struct CfgSaveV2 {
   uint8_t newPerDay = 10;
 };
 
-enum QuestionType : uint8_t { Q_EN_TO_CN = 0, Q_CN_TO_EN = 1, Q_FILL_BLANK = 2 };
 enum CrossSlot : uint8_t { SLOT_UP = 0, SLOT_RIGHT = 1, SLOT_DOWN = 2, SLOT_LEFT = 3 };
 
 struct ExpeditionItem {
@@ -123,7 +124,7 @@ inline void assignCrossSlots(const uint16_t optPixelWidths[4], int correctOptIdx
 
 class WordPetEngine {
 public:
-  enum Mode : uint8_t { IDLE, DAILY_EXPEDITION, FREE_PRACTICE, FLASHCARDS };
+  enum Mode : uint8_t { IDLE, DAILY_EXPEDITION, FREE_PRACTICE, FLASHCARDS, WEAK_FIVE };
   static constexpr uint32_t DAY_UPTIME_S = 57600;
   static constexpr std::size_t BITMAP_BYTES = (WP_MAX_WORDS + 7) / 8;
 
@@ -139,6 +140,7 @@ public:
 
   ExpeditionItem items[WP_MAX_WORDS]{};
   ExpeditionSummary summary{};
+  WeakFiveTracker weakFive{};
   uint16_t vocabCount = 0;
   uint16_t itemCount = 0;
   uint16_t itemIndex = 0;
@@ -266,6 +268,41 @@ public:
     return itemCount;
   }
 
+  uint16_t startWeakFiveChallenge(uint16_t count, uint32_t (*rng)()) {
+    startSession(WEAK_FIVE, count);
+    uint16_t* candidates = candidatesBuf_;
+    uint16_t size = 0;
+    for (uint16_t i = 0; i < vocabCount; ++i) {
+      const WordState& word = words[i];
+      if (word.box >= 1 && (word.lapses > 0 || (word.hist & 0x0F) != 0x0F)) {
+        candidates[size++] = i;
+      }
+    }
+    if (size == 0) {
+      mode = IDLE;
+      return 0;
+    }
+    const uint16_t limit = std::min<uint16_t>(WeakFiveTracker::Limit, size);
+    // Rotate the index order for equal scores while keeping every rank criterion intact.
+    const uint16_t tieStart = rng ? rng() % vocabCount : 0;
+    std::partial_sort(candidates, candidates + limit, candidates + size,
+                      [this, tieStart](uint16_t a, uint16_t b) {
+      const WordState& left = words[a];
+      const WordState& right = words[b];
+      if (isDue(left) != isDue(right)) return isDue(left);
+      const int leftHits = __builtin_popcount(left.hist & 0x0F);
+      const int rightHits = __builtin_popcount(right.hist & 0x0F);
+      if (leftHits != rightHits) return leftHits < rightHits;
+      if (left.lapses != right.lapses) return left.lapses > right.lapses;
+      if (left.box != right.box) return left.box < right.box;
+      if ((a < tieStart) != (b < tieStart)) return a >= tieStart;
+      return a < b;
+    });
+    for (uint16_t i = 0; i < limit; ++i) addItem(candidates[i], 1, false, false);
+    weakFive.total = static_cast<uint8_t>(limit);
+    return itemCount;
+  }
+
   uint16_t startFlashcardDeck(uint16_t count, uint32_t (*rng)()) {
     startSession(FLASHCARDS, count);
     for (uint16_t i = 0; i < vocabCount; ++i) addItem(i, 0, false, false);
@@ -322,16 +359,22 @@ public:
 
   AnswerOutcome submitAnswer(bool correct, QuestionType type, bool isDontKnow = false, bool preserveCombo = false) {
     AnswerOutcome result{};
-    if ((mode != DAILY_EXPEDITION && mode != FREE_PRACTICE) || !currentItem()) return result;
+    if ((mode != DAILY_EXPEDITION && mode != FREE_PRACTICE && mode != WEAK_FIVE) ||
+        !currentItem()) return result;
 
     ExpeditionItem& item = *currentItem();
     if (item.isNew && type != currentQuestionType()) return result;
     correct = correct && !isDontKnow;
     result.correct = correct;
-    if (mode == DAILY_EXPEDITION && !correct && !item.isRequeue &&
+    if (mode == WEAK_FIVE && !item.isRequeue) weakFive.recordFirstAttempt(correct);
+    if ((mode == DAILY_EXPEDITION || mode == WEAK_FIVE) && !correct && !item.isRequeue &&
         !item.requeuedOnce && itemCount < WP_MAX_WORDS) {
       item.requeuedOnce = true;
-      items[itemCount++] = {item.wordIdx, 1, 1, 0, false, false, true, true, true, true};
+      const uint16_t retry = mode == WEAK_FIVE ? WeakFiveTracker::retryPosition(itemIndex, itemCount)
+                                               : itemCount;
+      std::move_backward(items + retry, items + itemCount, items + itemCount + 1);
+      items[retry] = {item.wordIdx, 1, 1, 0, false, false, true, true, true, true};
+      ++itemCount;
     }
     if (item.isNew) item.flashcardDone = true;
     clearBit(queuedForQuizBits, item.wordIdx);
@@ -486,6 +529,7 @@ private:
     goldenClaimed_ = false;
     expeditionFinished = false;
     summary = {};
+    weakFive = {};
   }
 
   void addItem(uint16_t wordIdx, uint8_t hp, bool isNew, bool due) {

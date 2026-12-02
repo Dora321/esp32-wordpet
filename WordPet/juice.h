@@ -137,27 +137,44 @@ public:
     return !saverDrawn || nowMs - saverLastFrame >= 200;
   }
 
-  // The caller can use screensaverFrameDue() before drawing and flushing.
-  void drawScreensaver(DisplayST7735& d, uint8_t petStage, uint32_t nowMs) {
-    if (!screensaverFrameDue(nowMs)) return;
+  void drawScreensaver(DisplayST7735& d, uint8_t petStage, uint32_t nowMs,
+                       const char* clock, const char* stageName, const char* word,
+                       const char* pos, const char* meaning) {
     saverLastFrame = nowMs;
     saverDrawn = true;
 
     int oldX = d.offsetX, oldY = d.offsetY;
     d.setOffset(0, 0);
-    d.clear(rgb565(4, 6, 14));
+    d.clear(rgb565(13, 19, 32));
+    d.fillRect(0, 0, SCREEN_W, 47, rgb565(21, 32, 51));
     constexpr uint16_t StarColors[] = {
       rgb565(17, 24, 38), rgb565(28, 38, 56), rgb565(42, 52, 71)
     };
     uint32_t seed = 0xA3421D93u;
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < 23; ++i) {
       seed = seed * 1664525u + 1013904223u;
       int x = 5 + (seed >> 16) % (SCREEN_W - 10);
-      int y = 5 + (seed & 0xFFFFu) % (SCREEN_H - 10);
+      int y = 3 + (seed & 0xFFFFu) % 42;
       int phase = (nowMs / 200 + (seed >> 24)) % 12;
       d.pixel(x, y, StarColors[phase == 0 ? 2 : phase < 4 ? 1 : 0]);
     }
-    drawPet(d, SCREEN_W / 2, 88, petStage, ANIM_SLEEP, nowMs, 2);
+    drawPet(d, 29, 40, petStage, ANIM_SLEEP, nowMs, 2);
+    if (stageName) {
+      d.drawAsciiFitCentered(61, 4, 93, 21, clock, Col::CREAM, 2);
+      d.drawText(61 + (93 - d.measureUtf8(stageName)) / 2, 28, stageName, Col::WARM_GRAY);
+    } else {
+      d.drawAsciiFitCentered(61, 5, 93, 36, clock, Col::CREAM, 3);
+    }
+
+    const uint16_t paper = rgb565(230, 222, 201);
+    const uint16_t ink = rgb565(48, 44, 39);
+    const uint16_t accent = rgb565(83, 99, 91);
+    d.fillRoundRect(4, 50, 152, 75, paper);
+    d.drawAsciiFitCentered(9, 52, 142, 22, word, ink, 2);
+    d.drawAsciiFitCentered(9, 74, 142, 9, pos, accent, 1);
+    d.hline(16, 84, 128, rgb565(191, 183, 167));
+    if (meaning) d.drawTextWrapped2Lines(10, 85, 140, 26, meaning, ink);
+    d.drawTextCentered(112, "A翻义  左右换词  B回主页", accent);
     d.setOffset(oldX, oldY);
   }
 
