@@ -869,13 +869,18 @@ void hookGetSnapshot(void*, CompanionSnapshot& out) {
   out.monstersTamed = gp3.countTamedWords(engine);
   out.answered = engine.stat.answered;
   out.correct = engine.stat.correct;
-  out.lastSyncEpoch = epochSyncedThisBoot ? currentEpoch(millis()) : engine.day.lastSyncEpoch;
+  out.lastSyncEpoch = engine.day.lastSyncEpoch;
+  out.deviceEpoch = currentEpoch(millis());
   out.tzMin = engine.day.tzMin;
   out.stage = engine.pet.stage;
   out.branch = engine.pet.branch;
   out.hunger = engine.pet.hunger;
   out.mood = engine.pet.mood;
   out.activePack = vocab.activePackId;
+  out.packMask = 1;
+  for (uint8_t slot = 1; slot <= 3; ++slot) {
+    if (vocab.hasCustomPack(slot)) out.packMask |= 1u << slot;
+  }
   out.decoOwned = gp3.save.decoOwned;
   out.decoEquipped = gp3.save.decoEquipped;
   out.bossWins = gp3.save.bossWins;
@@ -883,6 +888,38 @@ void hookGetSnapshot(void*, CompanionSnapshot& out) {
   strncpy(out.packName, vocab.packName, sizeof(out.packName) - 1);
   out.tempC = sensorTempC;
   out.lightAdc = sensorLight;
+}
+
+uint8_t currentEggProgress();
+
+bool hookGetProfile(void*, CompanionProfile& out) {
+  out.gp = g35.gp;
+  out.companionDays = g35.companionDays;
+  out.perfectStreak = g35.perfectStreak;
+  out.bestPerfectStreak = g35.bestPerfectStreak;
+  out.shields = gp3.v35.streakShields;
+  out.fishToday = g35.fishToday;
+  out.fishVault = g35.fishVault;
+  out.plaqueLevel = g35.plaqueLevel;
+  out.eggProgress = currentEggProgress();
+  out.starBits = g35.starBits;
+  out.accOwned = g35.accessoryOwned;
+  out.accEquip[0] = g35.equipped[0];
+  out.accEquip[1] = g35.equipped[1];
+  out.skinOwned = r37.skinOwned;
+  out.skinEquipped = r37.skinEquipped;
+  out.treasureOwned = r37.treasureOwned;
+  out.badgeBits = r37.badgeBits;
+  out.shards = r37.shards;
+  out.dust = r37.dust;
+  out.boxesPending = r37.boxesPending;
+  out.boxesOpened = r37.boxesOpened;
+  out.questBits = g35.questBits;
+  out.lightTouchOn = (r37.flags & wp_rewards::LIGHT_TOUCH_OFF) == 0;
+  out.recallOn = (r37.flags & wp_rewards::RECALL_MODE_ON) != 0;
+  out.tempValid = sensorTempValid && isfinite(sensorTempC);
+  out.tempC10 = out.tempValid ? static_cast<int16_t>(lroundf(sensorTempC * 10.0f)) : 0;
+  return true;
 }
 
 uint8_t hookGetWeakWords(void*, WeakWordItem* out, uint8_t maxItems) {
@@ -1034,6 +1071,7 @@ bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
 void initCompanionHooks() {
   CompanionHooks h{};
   h.getSnapshot   = hookGetSnapshot;
+  h.getProfile    = hookGetProfile;
   h.getWeakWords  = hookGetWeakWords;
   h.getDayLogs    = hookGetDayLogs;
   h.onSyncTime    = hookOnSyncTime;
@@ -3236,7 +3274,7 @@ void setup() {
   Serial.begin(115200);
   delay(80);
   WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
-  Serial.println("\n[WordPet v3.7] Booting Xueersi XiaoMiao ESP32...");
+  Serial.println("\n[WordPet v3.8] Booting Xueersi XiaoMiao ESP32...");
 
   lastActiveMs = millis();
   input.begin(lastActiveMs);
@@ -3303,7 +3341,7 @@ void setup() {
   // Splash
   disp.clear(Col::PANEL_BG);
   drawOwnPet(80, 66, engine.pet.stage, ANIM_HAPPY, millis());
-  disp.drawTextCentered(74, "词宠 WordPet v3.7", Col::YELLOW);
+  disp.drawTextCentered(74, "词宠 WordPet v3.8", Col::YELLOW);
   disp.drawTextCentered(94, "GB2312·Boss·双机联机", Col::CYAN);
   disp.show();
   sfx.playBoot();
@@ -3312,7 +3350,7 @@ void setup() {
   while (millis() - t0 < 950) { sfx.update(); delay(10); }
   lastUptimeTickMs = millis();
 
-  Serial.printf("[WordPet v3.7] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+  Serial.printf("[WordPet v3.8] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
                 static_cast<int>(esp_reset_reason()),
                 static_cast<unsigned>(ESP.getFreeHeap()),
                 static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),

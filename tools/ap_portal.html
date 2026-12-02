@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WordPet · 离线伴侣</title>
+  <style>
+    :root { color-scheme:light; --paper:#f5f2ea; --ink:#302e2a; --line:#d8d1c3; --green:#425f4b; --muted:#655e52; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 system-ui,sans-serif; }
+    main { width:min(100% - 28px,660px); margin:30px auto; }
+    h1,h2 { font-family:Georgia,"Songti SC",serif; line-height:1.2; }
+    h1 { margin:0; font-size:clamp(26px,6vw,40px); }
+    h2 { margin:0 0 10px; font-size:23px; }
+    p { margin:8px 0; }
+    section { margin:14px 0; padding:clamp(14px,4vw,22px); background:#fffdf7; border:1px solid var(--line); border-radius:12px; }
+    .row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    header .row { justify-content:space-between; }
+    button,select { min-height:44px; padding:7px 12px; border:1px solid #a7a092; border-radius:7px; background:#fffdf7; color:inherit; font:inherit; }
+    button { cursor:pointer; }
+    button:disabled { cursor:default; opacity:.55; }
+    .primary { background:var(--green); border-color:var(--green); color:white; }
+    button:focus-visible,select:focus-visible,a:focus-visible { outline:2px solid var(--green); outline-offset:2px; }
+    a { color:var(--green); }
+    small,footer,.muted { color:var(--muted); }
+    dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+    dl div { border-top:1px solid var(--line); padding-top:6px; }
+    dt { color:var(--muted); font-size:.85rem; }
+    dd { margin:0; overflow-wrap:anywhere; }
+    progress { display:block; width:100%; height:12px; margin-top:12px; accent-color:var(--green); }
+    [data-error="true"] { color:#9a332c; font-weight:600; }
+    ul { padding-inline-start:24px; }
+    footer { font-size:.9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="row"><h1>WordPet 离线伴侣</h1><button id="read">刷新状态</button></div>
+      <p id="connection" class="muted" role="status">正在读取掌机…</p>
+    </header>
+    <section>
+      <h2>掌机状态</h2>
+      <dl>
+        <div><dt>宠物</dt><dd id="pet">—</dd></div>
+        <div><dt>电量</dt><dd>掌机未提供电量读数</dd></div>
+        <div><dt>当前词书</dt><dd id="book">—</dd></div>
+        <div><dt>学习日 / 待复习</dt><dd id="study">—</dd></div>
+      </dl>
+      <div class="row"><button data-device id="sync" class="primary" disabled>一键同步时间</button><small id="stamp">尚未读取对时记录</small></div>
+      <p id="status" role="status"></p>
+    </section>
+    <section>
+      <h2>词书槽位</h2>
+      <ul id="slots"><li>等待掌机状态</li></ul>
+      <div class="row">
+        <label for="slot">目标槽位</label>
+        <select id="slot"><option value="1">槽位 1</option><option value="2">槽位 2</option><option value="3">槽位 3</option></select>
+        <button data-device id="upload" class="primary" disabled>导入 .wpk</button>
+        <button data-device id="select" disabled>切换到目标槽</button>
+        <button data-device id="builtin" disabled>切回内置词书</button>
+        <button data-device id="remove" disabled>删除目标槽</button>
+        <input id="wpk" type="file" accept=".wpk" hidden>
+      </div>
+      <progress id="packProgress" aria-label="词书传输进度" max="1" value="0"></progress>
+      <p id="packStatus" role="status"></p>
+    </section>
+    <section>
+      <h2>当前词书与宠物档案备份</h2>
+      <p class="muted">还原前，请先切回备份时使用的同一本词书。支持 WPB1、WPB2 和 WPB3。</p>
+      <div class="row">
+        <button data-device id="backup" class="primary" disabled>下载 .wpb</button>
+        <button data-device id="restore" disabled>从 .wpb 还原</button>
+        <input id="wpb" type="file" accept=".wpb" hidden>
+      </div>
+      <progress id="backupProgress" aria-label="存档传输进度" max="1" value="0"></progress>
+      <p id="backupStatus" role="status"></p>
+    </section>
+    <footer>恢复联网后，可用 <a href="https://dora321.github.io/esp32-wordpet/">GitHub Pages 完整伴侣</a> 浏览 39 册在线词书、查看完整成长档案、导出 Anki 错题本和预览自制词书。</footer>
+  </main>
+  <script>
+    "use strict";
+    const $ = id => document.getElementById(id);
+    let snapshot, busy = false;
+
+    class DeviceError extends Error {
+      constructor(code) {
+        super({
+          args:"参数或文件大小有误", crc:"传输校验失败", seq:"分块序号有误",
+          fs:"掌机存储写入失败", pack:"词书无效、槽位为空或无法切换",
+          backup:"还原失败。请先切回备份时使用的同一本词书，并检查备份文件",
+          state:"传输会话已结束，请重新上传", unsupported:"当前固件不支持此操作"
+        }[code] || "掌机返回错误：" + code);
+        this.code = code;
+      }
+    }
+
+    async function fetchDevice(path, options = {}, timeout = 5500) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        const reply = await fetch(path, { ...options, cache:"no-store", signal:controller.signal });
+        if (!reply.ok) throw new Error("掌机返回 HTTP " + reply.status);
+        return path.endsWith(".wpb") ? new Uint8Array(await reply.arrayBuffer()) : await reply.json();
+      } catch (error) {
+        if (error.name === "AbortError" || error instanceof TypeError || error instanceof SyntaxError) {
+          throw new Error("无法读取掌机，请检查 WordPet Wi-Fi 并重试。");
+        }
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function command(cmd, args = {}, timeout) {
+      const reply = await fetchDevice("/api/cmd", {
+        method:"POST", headers:{ "Content-Type":"application/json" },
+        body:JSON.stringify({ cmd, ...args })
+      }, timeout);
+      if (reply.ok !== true) throw new DeviceError(reply.err);
+      return reply;
+    }
+
+    function message(area, text, error = false) {
+      $(area).dataset.error = error;
+      $(area).textContent = text;
+    }
+
+    async function run(area, action, refresh = false) {
+      if (busy || (!snapshot && !refresh)) return;
+      busy = true;
+      $("read").disabled = true;
+      $("slot").disabled = true;
+      for (const control of document.querySelectorAll("[data-device]")) control.disabled = true;
+      message(area, "");
+      try {
+        await action();
+      } catch (error) {
+        message(area, error.message, true);
+        if (refresh) $("connection").textContent = "未能连接掌机";
+      } finally {
+        busy = false;
+        $("slot").disabled = false;
+        $("read").disabled = false;
+        for (const control of document.querySelectorAll("[data-device]")) control.disabled = !snapshot;
+      }
+    }
+
+    function slotState(id) {
+      if (id === snapshot?.activePack) return "使用中";
+      if (!Number.isInteger(snapshot?.packMask)) return "状态未知";
+      return snapshot.packMask & (1 << id) ? "已安装" : "空";
+    }
+
+    async function refresh() {
+      const result = await fetchDevice("/api/info");
+      if (!result.ok || !result.snapshot) throw new Error("掌机未返回状态数据。");
+      snapshot = result.snapshot;
+      const s = snapshot;
+      $("pet").textContent = ["词蛋","幼崽小喵","少年小喵","魔法喵"][s.stage] +
+        " · 饱食 " + s.hunger + "% · 心情 " + s.mood + "%";
+      $("book").textContent = (s.packName || "内置词书") + " · " + s.vocabCount + " 词";
+      $("study").textContent = "第 " + s.studyDay + " 天 / " + s.dueCount + " 词";
+      $("stamp").textContent = s.lastSyncEpoch
+        ? "上次对时 " + new Date(s.lastSyncEpoch * 1000).toLocaleString("zh-CN") : "尚未对时";
+      $("slots").replaceChildren(...[1,2,3].map(id => {
+        const item = document.createElement("li");
+        item.textContent = "槽位 " + id + " · " + slotState(id);
+        return item;
+      }));
+    }
+
+    const crcTable = Uint32Array.from({ length:256 }, (_, value) => {
+      for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+      return value;
+    });
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+
+    function checkBackup(bytes) {
+      const magic = String.fromCharCode(...bytes.subarray(0, 4));
+      if (bytes.length < 20 || !["WPB1","WPB2","WPB3"].includes(magic)) throw new Error("无效的 WordPet .wpb 文件。");
+      const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (header.getUint32(12, true) + 20 !== bytes.length || header.getUint32(16, true) !== crc32(bytes.subarray(20))) {
+        throw new Error("存档长度或 CRC 校验失败，文件可能已损坏。");
+      }
+    }
+
+    async function transfer(kind, bytes, area, progress, args = {}) {
+      const size = bytes.length;
+      progress.max = size;
+      progress.value = 0;
+      message(area, "正在准备传输…");
+      await command(kind + "_BEGIN", { ...args, size, crc32:crc32(bytes) });
+      for (let offset = 0, seq = 0; offset < size; offset += 192, seq++) {
+        const part = bytes.subarray(offset, offset + 192);
+        const block = { seq, b64:btoa(String.fromCharCode(...part)), crc:crc32(part) };
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const ack = await command(kind + "_CHUNK", block);
+            if (ack.seq !== seq) throw new DeviceError("seq");
+            break;
+          } catch (error) {
+            if (attempt === 2 || (error instanceof DeviceError && error.code !== "crc")) throw error;
+          }
+        }
+        progress.value = offset + part.length;
+        message(area, "已传输 " + progress.value + " / " + size + " 字节");
+      }
+      message(area, "掌机正在校验并保存…");
+      await command(kind + "_END", {}, 15000);
+    }
+
+    const selectedSlot = () => Number($("slot").value);
+    function connect() {
+      return run("status", async () => {
+        snapshot = null;
+        const hello = await command("PING");
+        await refresh();
+        $("connection").textContent = "Wi-Fi 已连接 · " + (hello.fw || hello.proto || "WordPet");
+      }, true);
+    }
+    $("read").onclick = connect;
+    $("sync").onclick = () => run("status", async () => {
+      await command("SYNC_TIME", { epoch:Math.floor(Date.now() / 1000), tzMin:-new Date().getTimezoneOffset() });
+      await refresh();
+      message("status", "掌机时间已同步。");
+    });
+    function activate(id) {
+      return run("packStatus", async () => {
+        await command("PACK_SELECT", { packId:id });
+        await refresh();
+        message("packStatus", id ? "已切换到槽位 " + id + "。" : "已切回内置词书。");
+      });
+    }
+    $("select").onclick = () => activate(selectedSlot());
+    $("builtin").onclick = () => activate(0);
+    $("remove").onclick = () => run("packStatus", async () => {
+      const id = selectedSlot();
+      if (!confirm("删除槽位 " + id + " 的词书？")) return;
+      await command("PACK_DELETE", { packId:id });
+      await refresh();
+      message("packStatus", "已删除槽位 " + id + " 的词书。");
+    });
+    $("upload").onclick = () => { $("wpk").value = ""; $("wpk").click(); };
+    $("wpk").onchange = () => {
+      const file = $("wpk").files[0];
+      if (!file) return;
+      return run("packStatus", async () => {
+        const packId = selectedSlot();
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (bytes.length < 40 || bytes.length > 131072 || String.fromCharCode(...bytes.subarray(0, 4)) !== "WPK1") {
+          throw new Error("无效的 .wpk 词书文件。");
+        }
+        if (slotState(packId) !== "空" && !confirm("槽位 " + packId + " · " + slotState(packId) + "。继续导入将覆盖原词书。")) return;
+        await transfer("PACK", bytes, "packStatus", $("packProgress"), { packId });
+        await refresh();
+        message("packStatus", "词书已导入并切换到槽位 " + packId + "。");
+      });
+    };
+    $("backup").onclick = () => run("backupStatus", async () => {
+      const progress = $("backupProgress");
+      progress.removeAttribute("value");
+      message("backupStatus", "正在从掌机读取存档…");
+      try {
+        const bytes = await fetchDevice("/api/backup.wpb", {}, 20000);
+        checkBackup(bytes);
+        const url = URL.createObjectURL(new Blob([bytes], { type:"application/octet-stream" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "WordPet-" + new Date().toISOString().slice(0, 10) + ".wpb";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30000);
+        progress.max = bytes.length;
+        progress.value = bytes.length;
+        message("backupStatus", "存档已下载，共 " + bytes.length + " 字节。");
+      } finally {
+        if (!progress.hasAttribute("value")) progress.value = 0;
+      }
+    });
+    $("restore").onclick = () => { $("wpb").value = ""; $("wpb").click(); };
+    $("wpb").onchange = () => {
+      const file = $("wpb").files[0];
+      if (!file) return;
+      return run("backupStatus", async () => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        checkBackup(bytes);
+        if (!confirm("请确认掌机已切回备份时使用的词书。用「" + file.name + "」覆盖当前档案？")) return;
+        await transfer("BACKUP", bytes, "backupStatus", $("backupProgress"));
+        await refresh();
+        message("backupStatus", "存档还原成功。");
+      });
+    };
+    void connect();
+  </script>
+</body>
+</html>

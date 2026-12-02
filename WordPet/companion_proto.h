@@ -1,7 +1,9 @@
 #pragma once
 
+#ifdef ARDUINO
 #include <Arduino.h>
 #include <LittleFS.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -12,13 +14,23 @@
 
 struct CompanionSnapshot {
   uint16_t studyDay, totalDays, fish, lv, vocabCount, dueCount, overdueCount, monstersTamed;
-  uint32_t answered, correct, lastSyncEpoch;
+  uint32_t answered, correct, lastSyncEpoch, deviceEpoch;
   int16_t tzMin;
-  uint8_t stage, branch, hunger, mood, activePack, decoOwned, decoEquipped, bossWins;
+  uint8_t stage, branch, hunger, mood, activePack, packMask, decoOwned, decoEquipped, bossWins;
   uint16_t boxCounts[8];
   char packName[25];
   float tempC;
   int lightAdc;
+};
+
+struct CompanionProfile {
+  uint32_t gp, plaqueLevel;
+  uint16_t companionDays, perfectStreak, bestPerfectStreak, fishVault, starBits, accOwned;
+  uint16_t treasureOwned, badgeBits, boxesOpened;
+  uint8_t shields, fishToday, eggProgress, accEquip[2], skinOwned, skinEquipped;
+  uint8_t shards, dust, boxesPending, questBits;
+  bool lightTouchOn, recallOn, tempValid;
+  int16_t tempC10;
 };
 
 struct WeakWordItem {
@@ -46,6 +58,7 @@ struct CompanionHooks {
   void (*streamCsv)(void* ctx, Print& out) = nullptr;
   size_t (*exportBackup)(void* ctx, uint8_t* out, size_t capacity) = nullptr;
   bool (*restoreBackup)(void* ctx, const uint8_t* data, size_t size) = nullptr;
+  bool (*getProfile)(void* ctx, CompanionProfile& out) = nullptr;
 };
 
 namespace wp_companion_detail {
@@ -334,6 +347,41 @@ public:
     }
   }
 
+  void writeProfileJson(Print& out) {
+    CompanionProfile p{};
+    if (!hooks_.getProfile) return error(out, "unsupported");
+    if (!hooks_.getProfile(hooks_.userCtx, p)) return error(out, "profile");
+    out.print("{\"ok\":true,\"profile\":{");
+    numberField(out, "\"gp\":", p.gp);
+    numberField(out, ",\"companionDays\":", p.companionDays);
+    numberField(out, ",\"perfectStreak\":", p.perfectStreak);
+    numberField(out, ",\"bestPerfectStreak\":", p.bestPerfectStreak);
+    numberField(out, ",\"shields\":", p.shields);
+    numberField(out, ",\"fishToday\":", p.fishToday);
+    numberField(out, ",\"fishVault\":", p.fishVault);
+    numberField(out, ",\"plaqueLevel\":", p.plaqueLevel);
+    numberField(out, ",\"eggProgress\":", p.eggProgress);
+    numberField(out, ",\"starBits\":", p.starBits);
+    numberField(out, ",\"accOwned\":", p.accOwned);
+    numberField(out, ",\"accEquip\":[", p.accEquip[0]);
+    numberField(out, ",", p.accEquip[1]);
+    out.write(']');
+    numberField(out, ",\"skinOwned\":", p.skinOwned);
+    numberField(out, ",\"skinEquipped\":", p.skinEquipped);
+    numberField(out, ",\"treasureOwned\":", p.treasureOwned);
+    numberField(out, ",\"badgeBits\":", p.badgeBits);
+    numberField(out, ",\"shards\":", p.shards);
+    numberField(out, ",\"dust\":", p.dust);
+    numberField(out, ",\"boxesPending\":", p.boxesPending);
+    numberField(out, ",\"boxesOpened\":", p.boxesOpened);
+    numberField(out, ",\"questBits\":", p.questBits);
+    out.print(p.lightTouchOn ? ",\"lightTouchOn\":true" : ",\"lightTouchOn\":false");
+    out.print(p.recallOn ? ",\"recallOn\":true" : ",\"recallOn\":false");
+    out.print(p.tempValid ? ",\"tempValid\":true" : ",\"tempValid\":false");
+    numberField(out, ",\"tempC10\":", p.tempC10);
+    out.print("}}\n");
+  }
+
   bool writeBackupRaw(Print& out) {
     if (!hooks_.exportBackup) return false;
     uint8_t* buf = static_cast<uint8_t*>(malloc(MAX_BACKUP_BYTES));
@@ -452,10 +500,12 @@ private:
     if (serial) out.print("@WP ");
     if (!parsed || !cmd.quoted) return error(out, "json");
     if (cmd.matches("PING")) {
-      out.print("{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.0\"}\n");
+      // Existing WebSerial pages require the numeric wire protocol version.
+      out.print("{\"ok\":true,\"proto\":1,\"fw\":\"WordPet-3.8\",\"caps\":[\"profile\",\"wpb3\",\"weak16\"]}\n");
       return;
     }
     if (cmd.matches("INFO")) return writeInfo(out);
+    if (cmd.matches("PROFILE")) return writeProfileJson(out);
     if (cmd.matches("SYNC_TIME")) return syncTime(fields, out);
     if (cmd.matches("PACK_BEGIN")) return beginPack(fields, out);
     if (cmd.matches("PACK_CHUNK")) return chunkPack(fields, out);
@@ -486,12 +536,14 @@ private:
     numberField(out, ",\"answered\":", s.answered);
     numberField(out, ",\"correct\":", s.correct);
     numberField(out, ",\"lastSyncEpoch\":", s.lastSyncEpoch);
+    numberField(out, ",\"deviceEpoch\":", s.deviceEpoch);
     numberField(out, ",\"tzMin\":", s.tzMin);
     numberField(out, ",\"stage\":", s.stage);
     numberField(out, ",\"branch\":", s.branch);
     numberField(out, ",\"hunger\":", s.hunger);
     numberField(out, ",\"mood\":", s.mood);
     numberField(out, ",\"activePack\":", s.activePack);
+    numberField(out, ",\"packMask\":", s.packMask);
     numberField(out, ",\"decoOwned\":", s.decoOwned);
     numberField(out, ",\"decoEquipped\":", s.decoEquipped);
     numberField(out, ",\"bossWins\":", s.bossWins);

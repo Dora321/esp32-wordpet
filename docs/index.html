@@ -99,6 +99,22 @@
     .activity [data-level="3"] { background: #5d7d62; border-color: #5d7d62; }
     .activity [data-level="4"] { background: var(--green); border-color: var(--green); }
     .activity-caption { display: flex; justify-content: space-between; margin-top: 7px; }
+    .activity span[data-record="dated"] { border-color: var(--green); }
+    .activity-offline { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 7px; }
+    .activity-offline span { border: 1px dashed var(--green); border-radius: 4px; padding: 2px 7px; }
+    .subsection { margin-top: 18px; }
+    .profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; padding: 0; margin: 8px 0 0; list-style: none; }
+    .profile-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 5px; }
+    .profile-item[data-owned="true"] { background: var(--soft); }
+    .profile-item small { display: block; }
+    .profile-icon { display: block; flex: none; width: 24px; height: 24px; image-rendering: pixelated; }
+    .swatch { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid #716859; }
+    .star-medals { letter-spacing: .12em; white-space: nowrap; }
+    .star-medals [data-earned="false"] { color: #aaa596; }
+    .profile-tally { margin-top: 8px; }
+    .filter input { width: auto; accent-color: var(--green); }
+    .quiz-preview { width: min(100%,320px); height: auto; display: block; margin: 10px 0; image-rendering: pixelated; border-radius: 4px; }
+    .quality-issues { max-height: 235px; overflow: auto; padding-inline-start: 24px; margin: 8px 0; color: #804538; overflow-wrap: anywhere; }
     .actions { flex-wrap: wrap; gap: 8px; }
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; text-align: left; }
@@ -195,12 +211,34 @@
         <p class="muted">0 盒为未学词。词盒越高，复习间隔越长。</p>
       </article>
       <article class="card full">
-        <div class="heading"><h2>近 30 天学习</h2><span class="muted" id="activeDays">等待学习记录</span></div>
+        <div class="heading"><h2>近 30 个学习日</h2><span class="muted" id="activeDays">等待学习记录</span></div>
+        <p class="muted">掌机本地 04:00 换日。来自掌机最近保存的回合记录。</p>
+        <h3 class="subsection">有同步日期的记录</h3>
         <div class="activity" id="activity" role="list" aria-label="每日答题量"></div>
-        <div class="activity-caption muted"><span>29 天前</span><span>今天</span></div>
+        <div class="activity-caption muted"><span id="activityStart">—</span><span id="activityEnd">空格表示无数据</span></div>
+        <h3 class="subsection">离线学习日记录</h3>
+        <div id="activityOffline" class="activity-offline muted"></div>
+      </article>
+      <article class="card full" id="growthProfile" hidden>
+        <div class="heading"><h2>成长与收藏档案</h2><span class="metric muted" id="profileTitle"></span></div>
+        <label for="gpProgress" id="gpLabel"></label>
+        <progress id="gpProgress" max="100"></progress>
+        <p id="profileStats" class="muted profile-tally"></p>
+        <h3 class="subsection">词书星勋章</h3>
+        <ul class="profile-grid" id="profileStars"></ul>
+        <h3 class="subsection">像素配饰</h3>
+        <ul class="profile-grid" id="profileAccessories"></ul>
+        <h3 class="subsection">猫咪毛色</h3>
+        <ul class="profile-grid" id="profileSkins"></ul>
+        <h3 class="subsection" id="treasureTitle">小喵宝物</h3>
+        <p id="treasureStats" class="muted"></p>
+        <ul class="profile-grid" id="profileTreasures"></ul>
+        <h3 class="subsection" id="badgeTitle">成就徽章</h3>
+        <ul class="profile-grid" id="profileBadges"></ul>
       </article>
       <article class="card full">
-        <div class="heading"><h2>整机存档备份与还原 (.wpb)</h2><span class="muted" id="backupStatus">含宠物、家具、图鉴、词盒与日志</span></div>
+        <div class="heading"><h2>当前词书与宠物档案备份 (.wpb)</h2><span class="muted" id="backupStatus" role="status"></span></div>
+        <p class="muted">需先切回备份时使用的同一本词书再还原。支持 WPB1、WPB2、WPB3。</p>
         <div class="actions">
           <button data-device id="backupBtn" class="primary" disabled>一键备份存档 (.wpb)</button>
           <button data-device id="restoreBtn" disabled>从 .wpb 文件还原</button>
@@ -211,7 +249,13 @@
     </section>
     <section id="weak" role="tabpanel" aria-labelledby="tab-weak" hidden>
       <article class="card">
-        <div class="heading"><h2>薄弱词 · 前 20</h2><button data-device id="export" class="primary" disabled>导出学习报告 CSV</button></div>
+        <div class="heading"><h2>薄弱词 TOP 16</h2><button data-device id="export" disabled>导出学习报告 CSV</button></div>
+        <div class="actions">
+          <button data-device id="exportAnki" class="primary" disabled>导出 Anki 错题本 (.tsv)</button>
+          <label class="filter"><input type="checkbox" id="ankiLapses" checked> 仅错词（错 ≥ 1）</label>
+          <label class="filter"><input type="checkbox" id="ankiLowBox"> 低盒词（盒 ≤ 2）</label>
+        </div>
+        <p class="muted">导入 Anki 时使用 Tab 分隔，四列对应正面、背面、词盒/错次、标签。勾选多项时须同时符合。</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th scope="col">单词</th><th scope="col">释义</th><th scope="col">词盒</th><th scope="col">错题次数</th></tr></thead>
@@ -239,7 +283,7 @@
         <div class="shelf" id="shelfGrid"></div>
       </article>
       <article class="card">
-        <div class="heading"><h2>自定义制作词库</h2></div>
+        <div class="heading"><h2>自制词书</h2></div>
         <p class="muted">粘贴 4–1000 行 CSV。每行依次填写英文、词性、简短释义和完整释义。含逗号的字段用双引号包住。</p>
         <form id="packForm" class="form">
           <label for="packName">词库名称</label>
@@ -253,6 +297,18 @@
             <input id="wpkFile" type="file" accept=".wpk" hidden>
           </div>
         </form>
+        <h3 class="subsection">掌机题面预览</h3>
+        <div class="actions">
+          <label for="previewDirection">题型</label>
+          <select id="previewDirection"><option value="en">英选汉</option><option value="cn">汉选英</option></select>
+          <label for="previewWord">词条</label>
+          <select id="previewWord" aria-label="预览词条"></select>
+        </div>
+        <canvas class="quiz-preview" id="quizPreview" width="160" height="128" role="img" aria-label="小喵掌机题面，160×128 像素"></canvas>
+        <h3>词表体检</h3>
+        <p class="muted" id="slotHint"></p>
+        <p class="muted" id="qualitySummary" role="status"></p>
+        <ul class="quality-issues" id="qualityIssues"></ul>
       </article>
       <article class="card pack-side">
         <div class="heading"><h2>快速示例</h2></div>
@@ -437,7 +493,7 @@
           const request = { cmd, args, resolve, reject, csv: null };
           request.timer = setTimeout(() => {
             this.settle(new LinkError("掌机回复超时。"));
-            if (cmd !== "PACK_CHUNK" && cmd !== "BACKUP_CHUNK" && cmd !== "PING") this.onDrop("USB 回复超时，请重新连接掌机。");
+            if (!["PACK_CHUNK", "BACKUP_CHUNK", "PING", "PROFILE"].includes(cmd)) this.onDrop("USB 回复超时，请重新连接掌机。");
           }, timeout);
           this.pending = request;
           this.write(cmd, args).catch(() => {
@@ -515,16 +571,14 @@
         }
         // Strict reply-to-command matching so stale buffered serial lines never mismatch a new command.
         const c = request.cmd;
-        if (c === "PING" && reply?.proto === undefined) return;
-        if (c === "INFO" && !reply?.snapshot) return;
-        if (c === "SYNC_TIME" && reply?.epoch === undefined) return;
-        if (c === "BACKUP_EXPORT" && reply?.b64 === undefined) return;
-        if (c === "PACK_SELECT" && reply?.activePack === undefined) return;
-        if (c === "PACK_END" && reply?.packId === undefined) return;
+        for (const [command, field] of [
+          ["PING", "proto"], ["INFO", "snapshot"], ["PROFILE", "profile"], ["SYNC_TIME", "epoch"],
+          ["BACKUP_EXPORT", "b64"], ["PACK_SELECT", "activePack"], ["PACK_END", "packId"]
+        ]) {
+          if ((c === command) !== (reply?.[field] !== undefined)) return;
+        }
         const isChunk = c === "PACK_CHUNK" || c === "BACKUP_CHUNK";
         if (isChunk ? reply?.seq !== request.args.seq : reply?.seq !== undefined) return;
-        if (c !== "PING" && reply?.proto !== undefined) return;
-        if (c !== "INFO" && reply?.snapshot !== undefined) return;
         if (reply?.ok === true) this.settle(null, reply);
       }
     }
@@ -533,7 +587,6 @@
     let busy = false;
     let info = null;
     let refreshTimer;
-    const deviceControls = document.querySelectorAll("[data-device]");
 
     function notice(message = "", error = false) {
       const el = byId("notice");
@@ -567,6 +620,13 @@
     async function refresh(link) {
       const result = await link.request("INFO");
       if (!result.snapshot || !Array.isArray(result.boxCounts)) throw new LinkError("掌机未返回学习数据。");
+      if (link.hasProfile) {
+        try {
+          result.profile = (await link.request("PROFILE")).profile;
+        } catch (error) {
+          if (error.code === "unsupported" || error.code === "cmd") link.hasProfile = false;
+        }
+      }
       if (link === transport) {
         info = result;
         render(info);
@@ -622,10 +682,14 @@
         });
         transport = link;
         const hello = await link.connect();
-        if (hello.proto !== 1) throw new LinkError("掌机协议版本不匹配，请检查固件版本。");
+        if (hello.proto !== 1 && !/^WordPet-3\.[0-8]$/.test(hello.proto)) {
+          throw new LinkError("掌机协议版本不匹配，请检查固件版本。");
+        }
+        link.hasProfile = Array.isArray(hello.caps) && hello.caps.includes("profile");
+        link.modernCsv = link.hasProfile || (hello.fw || hello.proto) === "WordPet-3.8";
         await syncTime(link);
         await refresh(link);
-        byId("firmwareVersion").textContent = hello.fw || "—";
+        byId("firmwareVersion").textContent = hello.fw || (typeof hello.proto === "string" ? hello.proto : "—");
         notice("已连接掌机并同步时间。");
       } catch (error) {
         await dispose(link);
@@ -751,41 +815,49 @@
       chart.replaceChildren(...content);
     }
 
-    function localDay(date) {
-      return date.getFullYear() + "/" + (date.getMonth() + 1) + "/" + date.getDate();
+    function studyDateKey(epoch, tzMin) {
+      return Math.floor((epoch + tzMin * 60 - 4 * 3600) / 86400);
     }
 
-    function renderActivity(logs, studyDay) {
-      const today = new Date();
+    function renderActivity(logs, snapshot) {
+      const tzMin = snapshot?.tzMin ?? -new Date().getTimezoneOffset();
+      const latestDay = studyDateKey(snapshot?.deviceEpoch || Math.floor(Date.now() / 1000), tzMin);
       const countsByDate = new Map();
       const countsByStudyDay = new Map();
       for (const log of logs || []) {
         const map = log.epoch ? countsByDate : countsByStudyDay;
-        const key = log.epoch ? localDay(new Date(log.epoch * 1000)) : log.studyDay;
+        const key = log.epoch ? studyDateKey(log.epoch, tzMin) : log.studyDay;
         map.set(key, (map.get(key) || 0) + log.answered);
       }
       const blocks = [];
       let active = 0;
+      const dateLabel = key => new Date(key * 86400000).toISOString().slice(0, 10);
       for (let offset = 29; offset >= 0; offset--) {
-        const date = new Date(today);
-        date.setDate(today.getDate() - offset);
-        const day = localDay(date);
-        const count = countsByDate.get(day) ?? countsByStudyDay.get(studyDay - offset) ?? 0;
-        if (count) active++;
+        const key = latestDay - offset;
+        const count = countsByDate.get(key);
+        if (count !== undefined) active++;
         const cell = document.createElement("span");
-        cell.dataset.level = count === 0 ? 0 : count < 5 ? 1 : count < 10 ? 2 : count < 20 ? 3 : 4;
-        cell.title = day + (logs ? " · 答题 " + count + " 次" : " · 等待数据");
+        cell.dataset.level = !count ? 0 : count < 5 ? 1 : count < 10 ? 2 : count < 20 ? 3 : 4;
+        cell.dataset.record = count === undefined ? "missing" : "dated";
+        cell.title = dateLabel(key) + (count === undefined ? " · 无数据" : " · 已同步 · 答题 " + count + " 次");
         cell.setAttribute("role", "listitem");
         cell.setAttribute("aria-label", cell.title);
         blocks.push(cell);
       }
       byId("activity").replaceChildren(...blocks);
-      byId("activeDays").textContent = logs ? active + " 天有学习记录" : "等待学习记录";
+      byId("activityStart").textContent = logs ? dateLabel(latestDay - 29) + " 至 " + dateLabel(latestDay) : "等待连接";
+      byId("activeDays").textContent = logs ? active + " 天有同步日期" : "等待学习记录";
+      const offline = [...countsByStudyDay].sort(([a], [b]) => b - a).map(([day, count]) => {
+        const item = document.createElement("span");
+        item.textContent = "学习日 D" + day + " · " + count + " 题";
+        return item;
+      });
+      byId("activityOffline").replaceChildren(...(offline.length ? offline : [logs ? "暂无离线记录" : "等待连接"]));
     }
 
     function renderWeak(words) {
       const rows = [];
-      for (const word of (words || []).slice(0, 20)) {
+      for (const word of (words || []).slice(0, 16)) {
         const row = document.createElement("tr");
         for (const field of ["en", "cnShort", "box", "lapses"]) {
           const cell = document.createElement("td");
@@ -805,6 +877,149 @@
       byId("weakRows").replaceChildren(...rows);
     }
 
+    // Order, pixel art and unlock thresholds match growth_v36.h, sprites_v3.h and rewards_v37.h.
+    const accessories = [
+      ["红领结", 3], ["星星发卡", 5], ["黑框镜", 10], ["英雄披风", 14],
+      ["小皇冠", 21], ["侦探帽", 30], ["红围巾", 45], ["天使光环", 60],
+      ["铃铛项圈", 14, 35], ["蝴蝶结", 14, 45], ["博士帽", 21, 60], ["星辰翅膀", 21, 80]
+    ];
+    const accessoryPixels = [
+      "......../KK....KK/KRRKKRRK/KRRRPRRK/KRRKKRRK/.KK..KK.",
+      "...Y..../...Y..../.YYYYY../..YYY.../..Y.Y.../.K...K..",
+      "........../.KK...KK../KK.KKK.KK./.K.K.K.K../..KK.KK.../..........",
+      ".KKKKKKK../.RRRRRKK../KRRRRK.K../KRWRRK.K../KRWRK..K../KKKK......",
+      "........../.Y...Y..Y./.KY.YY.YK./.KYYYYYYK./.KYRYRYK../..KKKKK...",
+      "........../...KKKK.../..KOOOOK../..KOWOOK../.KKKKKKKK./.OOOOOOOO.",
+      "........../KKKKKKKK../KRRRRRRKK./.KKKKKRRK./.....KRRK./.....KRKK.",
+      "....YY..../..YYWWYY../.YW....WY./..YYYYYY../........../..........",
+      "........../.KKKKKKKK./.KRRRRRRK./...KYYK.../..KYYYYK../...KYYK...",
+      "........../.KK....KK./.KPKKKKPK./.KPPPPPPK./.KPPKKPPK./..KK..KK..",
+      "...KKK..../.KKHHHKK../KHHHHHHHK./.KKHHHKKY./...KKK..Y./........Y.",
+      "W........W/WW......WW/GWW....WWG/.GG....GG./..G....G../...Y..Y..."
+    ];
+    const skins = [
+      ["奶油", [0xFFDD, 0xFE30, 0xF489], "默认"], ["小橘", [0xFE2F, 0xECA9, 0xCB05], "陪伴 7 天"],
+      ["蓝灰", [0xB61B, 0x8CF8, 0x6BB4], "获得 4 枚徽章"], ["三花", [0xFFDD, 0xF50A, 0x41C8], "集齐 8 件宝物"],
+      ["暹罗", [0xF739, 0xCD50, 0x5A06], "获得 8 枚徽章"], ["煤球", [0x4A8D, 0x39EA, 0x6B91], "学习日 D30 · 120 鱼干"],
+      ["樱花", [0xFEDC, 0xFD79, 0xEB93], "集齐 16 件宝物"]
+    ];
+    const treasures = [
+      "河边小石", "弯月鱼干", "松果帽子", "纸折小船", "蓝玻璃珠", "粉色纽扣", "风中羽毛", "袋里栗子",
+      "小花书签", "细格手帕", "云朵杯子", "星星发卡", "雨滴铃铛", "枫叶邮票", "月亮怀表", "会唱的贝壳"
+    ];
+    const badges = [
+      ["破壳而出", "进化为幼崽"], ["少年小喵", "进化为少年"], ["大魔法师", "进化为成年"],
+      ["连击新星", "最高连击达 10"], ["连击大师", "最高连击达 30"], ["百怪驯服", "击败 100 只词怪"],
+      ["千怪传说", "击败 1,000 只词怪"], ["千题勇者", "累计答题 1,000 道"], ["完美一周", "连续 7 个完美日"],
+      ["陪伴满月", "陪伴 30 天"], ["百日同行", "陪伴 100 天"], ["闪光猎人", "累计发现 20 只闪光词怪"],
+      ["传说收藏", "累计发现 10 只传说词怪"], ["魔王克星", "击败 Boss 4 次"], ["快判之星", "快判最高分达 30"],
+      ["宝物大亨", "集齐 16 件宝物"]
+    ];
+
+    const bitOn = (mask, index) => Boolean(mask & (1 << index));
+    const tally = (mask, length) => Array.from({ length }, (_, index) => bitOn(mask, index)).filter(Boolean).length;
+    function rgb565Css(color) {
+      return "rgb(" + [
+        Math.round((color >> 11) * 255 / 31), Math.round(((color >> 5) & 63) * 255 / 63),
+        Math.round((color & 31) * 255 / 31)
+      ].join(",") + ")";
+    }
+
+    function accessoryIcon(index) {
+      const icon = document.createElement("canvas");
+      icon.width = icon.height = 12;
+      icon.className = "profile-icon";
+      icon.setAttribute("aria-hidden", "true");
+      const ctx = icon.getContext("2d");
+      if (!ctx) return icon;
+      const colors = { K:"#2a2236", R:"#f25460", P:"#ff92ae", Y:"#ffda4c", W:"#fffaee", O:"#f29248", H:"#30488a", G:"#5ec0ff" };
+      accessoryPixels[index].split("/").forEach((row, y) => [...row].forEach((pixel, x) => {
+        if (!colors[pixel]) return;
+        ctx.fillStyle = colors[pixel];
+        ctx.fillRect(x + (12 - row.length) / 2, y + 3, 1, 1);
+      }));
+      return icon;
+    }
+
+    function profileItem(name, detail, owned, icon) {
+      const item = document.createElement("li");
+      item.className = "profile-item";
+      item.dataset.owned = owned;
+      const text = document.createElement("div");
+      const meta = document.createElement("small");
+      meta.className = "muted";
+      meta.textContent = detail;
+      text.append(name, meta);
+      if (icon) item.append(icon);
+      item.append(text);
+      return item;
+    }
+
+    function renderProfile(p, stage) {
+      byId("growthProfile").hidden = !p;
+      if (!p) return;
+      const stages = ["蛋", "幼", "少", "成"];
+      const target = stage === 1 ? 800 : 4000;
+      const progress = !stage ? p.eggProgress : Math.min(100, Math.floor(p.gp * 100 / target));
+      const title = p.companionDays >= 90 ? "词海星旅" : p.companionDays >= 30 ? "坚持一个月" :
+        p.companionDays >= 7 ? "初露锋芒" : "暂无称号";
+      byId("profileTitle").textContent = "陪伴 " + p.companionDays + " 天 · " + title;
+      byId("gpLabel").textContent = stages.join(" → ") + " · 当前 " + stages[stage] + " · " +
+        p.gp + " GP" + (!stage ? " · 孵化 " + progress + "%" : stage < 3 ? " / " + target : "");
+      byId("gpProgress").value = progress;
+      byId("profileStats").textContent = [
+        "完美日连胜 " + p.perfectStreak + " 天（最高 " + p.bestPerfectStreak + "）",
+        "补签护盾 " + p.shields + "/2", "今日鱼干 " + p.fishToday + "/30", "储蓄罐 " + p.fishVault,
+        "铭牌 Lv." + p.plaqueLevel, "今日任务 " + tally(p.questBits, 3) + "/3",
+        "光抚摸" + (p.lightTouchOn ? "开启" : "关闭"), "错题召回" + (p.recallOn ? "开启" : "关闭")
+      ].join(" · ");
+      byId("profileStars").replaceChildren(...["内置词书", "槽位 1", "槽位 2", "槽位 3"].map((name, slot) => {
+        const stars = document.createElement("span");
+        stars.className = "star-medals";
+        const tones = ["#8a502d", "#526372", "#886507"];
+        const labels = ["铜星（见过全部词）", "银星（60% 达到 5 盒）", "金星（90% 达到 6 盒）"];
+        const bits = (p.starBits >> (slot * 3)) & 7;
+        labels.forEach((label, index) => {
+          const star = document.createElement("span");
+          const earned = bitOn(bits, index);
+          star.dataset.earned = earned;
+          if (earned) star.style.color = tones[index];
+          star.textContent = earned ? "★" : "☆";
+          star.title = label + (earned ? " · 已获得" : " · 未获得");
+          star.setAttribute("aria-label", star.title);
+          stars.append(star);
+        });
+        return profileItem(name, tally(bits, 3) + "/3 颗", Boolean(bits), stars);
+      }));
+      byId("profileAccessories").replaceChildren(...accessories.map(([name, day, cost], index) => {
+        const owned = bitOn(p.accOwned, index);
+        const state = p.accEquip.includes(index + 1) ? "已穿戴" : owned ? "已拥有" : "未解锁";
+        return profileItem(name, state + " · 陪伴 " + day + " 天" + (cost ? " · " + cost + " 鱼干" : ""), owned, accessoryIcon(index));
+      }));
+      byId("profileSkins").replaceChildren(...skins.map(([name, colors, requirement], index) => {
+        const swatch = document.createElement("span");
+        swatch.className = "swatch";
+        const [light, main, dark] = colors.map(rgb565Css);
+        swatch.style.background = index === 3 ? `linear-gradient(120deg,${main} 33%,${light} 33% 66%,${dark} 66%)` : main;
+        const owned = bitOn(p.skinOwned, index);
+        const state = p.skinEquipped === index ? "已穿戴" : owned ? "已拥有" : "未解锁";
+        return profileItem(name, state + " · " + requirement, owned, swatch);
+      }));
+      byId("treasureTitle").textContent = "小喵宝物 " + tally(p.treasureOwned, 16) + "/16";
+      byId("treasureStats").textContent = "碎片 " + p.shards + "/6 · 星尘 " + p.dust +
+        "/5 · 待开盲盒 " + p.boxesPending + " · 累计开盒 " + p.boxesOpened;
+      byId("profileTreasures").replaceChildren(...treasures.map((name, index) => {
+        const owned = bitOn(p.treasureOwned, index);
+        const rarity = index < 10 ? "普通" : index < 14 ? "稀有" : "传说";
+        return profileItem(name, rarity + " · " + (owned ? "已收藏" : "待收集"), owned);
+      }));
+      byId("badgeTitle").textContent = "成就徽章 " + tally(p.badgeBits, 16) + "/16";
+      byId("profileBadges").replaceChildren(...badges.map(([name, requirement], index) => {
+        const earned = bitOn(p.badgeBits, index);
+        return profileItem(name, (earned ? "已点亮" : "未点亮") + " · " + requirement, earned);
+      }));
+    }
+
     function render(result) {
       const s = result?.snapshot;
       const names = ["词蛋", "幼崽小喵", "进化喵", "魔法喵"];
@@ -813,7 +1028,8 @@
       byId("branch").textContent = "进化分支 · " + (s ? branches[s.branch] || "—" : "—");
       byId("studyDay").textContent = "学习日 · " + (s ? "第 " + s.studyDay + " 天" : "—");
       for (const key of ["fish", "bossWins", "monstersTamed", "dueCount"]) byId(key).textContent = s?.[key] ?? "—";
-      byId("tempC").textContent = Number.isFinite(s?.tempC) ? s.tempC.toFixed(1) + " °C" : "—";
+      const temp = result?.profile ? (result.profile.tempValid ? result.profile.tempC10 / 10 : null) : s?.tempC;
+      byId("tempC").textContent = Number.isFinite(temp) ? temp.toFixed(1) + " °C" : "—";
       byId("lightAdc").textContent = Number.isFinite(s?.lightAdc) && s.lightAdc >= 0 ? s.lightAdc : "—";
       for (const key of ["hunger", "mood"]) {
         byId(key).value = s?.[key] ?? 0;
@@ -827,8 +1043,10 @@
         : "尚未同步时间";
       drawPetCard(s?.stage ?? 1, s?.branch ?? 0);
       renderChart(result?.boxCounts);
-      renderActivity(result?.logs, s?.studyDay);
+      renderActivity(result?.logs, s);
       renderWeak(result?.weakWords);
+      renderProfile(result?.profile, s?.stage);
+      renderSlotHint();
     }
 
     const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
@@ -844,28 +1062,33 @@
 
     function parseCsv(source) {
       const rows = [];
-      let firstRow = true;
-      const lines = source.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
-      for (const [index, rawLine] of lines.entries()) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        const token = /[ \t]*(?:"((?:[^"]|"")*)"[ \t]*|([^",]*))(,|$)/gy;
+      const csv = source.replace(/^\uFEFF/, "");
+      const token = /(?:[ \t]*"((?:[^"]|"")*)"[ \t]*|([^",\r\n]*))(,|\r\n|\r|\n|$)/gy;
+      let line = 1;
+      while (token.lastIndex < csv.length) {
+        const start = line;
         const fields = [];
         let match;
         do {
-          match = token.exec(line);
-          if (!match) throw new Error("第 " + (index + 1) + " 行的 CSV 引号或逗号有误。");
-          fields.push((match[1] === undefined ? match[2] : match[1].replace(/""/g, '"')).trim());
+          match = token.exec(csv);
+          if (!match) throw new Error("第 " + line + " 行的 CSV 引号或逗号有误。");
+          fields.push(match[1] === undefined ? match[2] : match[1].replace(/""/g, '"'));
+          line += (match[0].match(/\r\n|\r|\n/g) || []).length;
         } while (match[3] === ",");
-        const isHeader = fields.join(",").toLowerCase() === "en,pos,cnshort,cnfull";
-        if (!(firstRow && isHeader)) rows.push({ fields, line: index + 1 });
-        firstRow = false;
+        if (fields.length > 1 || fields[0].trim()) rows.push({ fields, line: start });
       }
+      return rows;
+    }
+
+    function customRows(source) {
+      const rows = parseCsv(source).map(({ fields, line }) => ({ fields: fields.map(value => value.trim()), line }));
+      if (rows[0]?.fields.join(",").toLowerCase() === "en,pos,cnshort,cnfull") rows.shift();
       return rows;
     }
 
     const posIds = new Map([["n.", 0], ["v.", 1], ["adj.", 2], ["adv.", 3]]);
     const confusableGroups = ["aeiou", "bdpq", "ceo", "ckq", "dt", "fvt", "gj", "hnm", "iljy", "rn", "szx", "uvwy"];
+    const fieldLimits = [19, 7, 23, 35];
 
     function spellingPrompt(word) {
       const letters = [...word.toLowerCase()];
@@ -884,12 +1107,31 @@
       return encoded;
     }
 
-    function buildPack(name, source) {
+    function previewRows(source) {
+      return customRows(source).map(({ fields, line }) => ({
+        fields, line, en: fields[0], posId: posIds.get(fields[1]?.toLowerCase()) ?? 4
+      }));
+    }
+
+    function distractors(words, index) {
+      const word = words[index];
+      const best = [];
+      for (const [otherIndex, other] of words.entries()) {
+        if (otherIndex === index) continue;
+        const score = (other.posId === word.posId ? 0 : 100) + Math.abs(other.en.length - word.en.length);
+        const at = best.findIndex(entry => entry.score > score);
+        if (at === -1 && best.length < 3) best.push({ index: otherIndex, score });
+        else if (at >= 0) best.splice(at, 0, { index: otherIndex, score });
+        if (best.length > 3) best.pop();
+      }
+      return best.map(entry => entry.index);
+    }
+
+    function buildPack(name, rows) {
       const nameBytes = encodeField(name.trim(), 23, "词库名称");
-      const rows = parseCsv(source);
       if (rows.length < 4 || rows.length > 1000) throw new Error("词库须包含 4–1000 个词条。");
       const seen = new Set();
-      const words = rows.map(({ fields, line }) => {
+      const words = rows.map(({ fields, line, posId }) => {
         const prefix = "第 " + line + " 行";
         if (fields.length !== 4) throw new Error(prefix + "需要四列（en,pos,cnShort,cnFull）。");
         const [en, rawPos] = fields;
@@ -899,9 +1141,9 @@
         if (seen.has(key)) throw new Error(prefix + "的英文词条重复：" + en);
         seen.add(key);
         const encoded = [en, pos, fields[2], fields[3]].map((value, index) =>
-          encodeField(value, [19, 7, 23, 35][index], prefix + "的" + ["英文", "词性", "简短释义", "完整释义"][index]));
+          encodeField(value, fieldLimits[index], prefix + "的" + ["英文", "词性", "简短释义", "完整释义"][index]));
         const length = encoded.reduce((sum, field) => sum + field.length + 1, 11);
-        return { en, posId: posIds.get(pos) ?? 4, encoded, length };
+        return { en, posId, encoded, length };
       });
 
       const headerSize = 36;
@@ -920,13 +1162,7 @@
         pack[offset] = word.posId;
         pack[offset + 1] = blank;
         pack.set(encoder.encode(wrong), offset + 2);
-        const candidates = words.map((other, otherIndex) => ({
-          index: otherIndex,
-          score: (other.posId === word.posId ? 0 : 100) + Math.abs(other.en.length - word.en.length)
-        }));
-        const choices = candidates.filter(other => other.index !== index)
-          .sort((a, b) => a.score - b.score || a.index - b.index).slice(0, 3);
-        choices.forEach((choice, slot) => view.setUint16(offset + 5 + slot * 2, choice.index, true));
+        distractors(words, index).forEach((choice, slot) => view.setUint16(offset + 5 + slot * 2, choice, true));
         offset += 11;
         for (const field of word.encoded) {
           pack.set(field, offset);
@@ -935,6 +1171,266 @@
       }
       view.setUint32(30, crc32(pack.subarray(headerSize)), true);
       return pack;
+    }
+
+    // Coverage mirrors CN_FONT_CJK_BITS and CN_FONT_PUNCT_CPS in cn_font12.h.
+    const cjkBits = atob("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" +
+      "AGiJAgWQgGoQAAMAAAAAgPkfAI4B");
+    const cjkPunctuation = new Set([0xb7, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2026, 0x3001, 0x3002, 0x300a, 0x300b, 0x3010, 0x3011, 0xff01, 0xff08, 0xff09, 0xff0c, 0xff1a, 0xff1b, 0xff1f, 0xff5e]);
+    function hasGlyph(char) {
+      const cp = char.codePointAt(0);
+      const offset = cp - 0x4e00;
+      return (cp >= 32 && cp <= 126) || cjkPunctuation.has(cp) ||
+        (offset >= 0 && bitOn(cjkBits.charCodeAt(offset >> 3), offset & 7));
+    }
+
+    const glyphWidth = char => {
+      const cp = char.codePointAt(0);
+      return cp < 128 ? 6 : cp <= 0xffff ? 12 : 0;
+    };
+    const textWidth = text => [...text].reduce((width, char) => width + glyphWidth(char), 0);
+    const crossCards = [[2, 41, 156, 18], [81, 61, 77, 30], [2, 93, 156, 18], [2, 61, 77, 30]];
+    const screenColors = { bg:"#181e30", card:"#242c44", rim:"#6076a8", cream:"#fff8e4", yellow:"#ffe052", red:"#ea526c", green:"#6ad278" };
+
+    function mixedLines(text, width) {
+      const chars = [...text].filter(glyphWidth);
+      const lines = [];
+      let cursor = 0;
+      for (let row = 0; row < 2 && cursor < chars.length; row++) {
+        const start = cursor;
+        let pixels = 0;
+        while (cursor < chars.length && pixels + glyphWidth(chars[cursor]) <= width) {
+          pixels += glyphWidth(chars[cursor++]);
+        }
+        lines.push(chars.slice(start, cursor).join(""));
+      }
+      return { lines, clipped: cursor < chars.length };
+    }
+
+    function quizLayout(answers, direction) {
+      const sorted = [...answers].sort((a, b) => textWidth(b) - textWidth(a));
+      const fallback = textWidth(sorted[2]) > (direction === "en" ? 120 : 72);
+      // The two wider answers occupy the top and bottom. Firmware shuffles ties.
+      return { fallback, labels: fallback ? sorted : [sorted[0], sorted[3], sorted[1], sorted[2]] };
+    }
+
+    function drawQuizPreview(row, options, index, count) {
+      const canvas = byId("quizPreview");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const c = screenColors;
+      const rect = (x, y, w, h, color) => {
+        ctx.fillStyle = color;
+        ctx.fillRect(x, y, w, h);
+      };
+      const glyph = (char, x, y, color, scale = 1) => {
+        const cp = char.codePointAt(0);
+        const width = glyphWidth(char);
+        ctx.fillStyle = color;
+        if (cp >= 32 && cp <= 126) {
+          const offset = (cp - 32) * 5;
+          for (let col = 0; col < 5; col++) {
+            for (let line = 0; line < 7; line++) {
+              if (bitOn(asciiPixels.charCodeAt(offset + col), line)) ctx.fillRect(x + col * scale, y + line * scale, scale, scale);
+            }
+          }
+        } else if (width) {
+          if (!hasGlyph(char)) {
+            ctx.strokeStyle = color;
+            ctx.strokeRect(x + 1.5, y + 1.5, 9, 9);
+          } else {
+            ctx.font = '12px SimSun, "Songti SC", serif';
+            ctx.textBaseline = "top";
+            ctx.textAlign = "left";
+            ctx.fillText(char, x, y, 12);
+          }
+        }
+      };
+      const text = (value, x, y, color, scale = 1, mixed = false) => {
+        for (const char of value) {
+          const width = glyphWidth(char);
+          glyph(char, x, y + (mixed && width === 6 ? 3 : 0), color, scale);
+          x += width * scale;
+        }
+      };
+      const asciiFit = (value, x, y, w, h, color, large = false) => {
+        const pixels = textWidth(value) - 1;
+        const scale = large && pixels * 2 <= w ? 2 : 1;
+        text(value, x + Math.trunc((w - pixels * scale) / 2), y + Math.trunc((h - 7 * scale) / 2), color, scale);
+      };
+      const wrapped = (value, x, y, w, h, color) => {
+        const { lines } = mixedLines(value, w);
+        const top = y + Math.trunc((h - (lines.length === 1 ? 12 : 26)) / 2);
+        lines.forEach((line, i) => text(line, x + Math.trunc((w - textWidth(line)) / 2), top + i * 14, color, 1, true));
+      };
+      rect(0, 0, 160, 128, c.bg);
+      if (!row) {
+        wrapped("填写至少 4 个完整词条", 4, 41, 152, 46, c.cream);
+        canvas.setAttribute("aria-label", "小喵掌机题面，等待词条");
+        return;
+      }
+
+      const direction = byId("previewDirection").value;
+      const chineseAnswers = direction === "en";
+      const prompt = chineseAnswers ? row.en : row.fields[3];
+      const answers = options.map(word => chineseAnswers ? word.fields[2] : word.en);
+      const { fallback, labels } = quizLayout(answers, direction);
+      rect(0, 0, 160, 11, c.card);
+      text(index + 1 + "/" + count, 3, 2, c.cream);
+      for (let i = 0; i < 5; i++) rect(42 + i * 5, 4, 4, 4, c.red);
+      text(chineseAnswers ? "EN" : "CN", 114, 2, "#ae7eff");
+      rect(146, 3, 5, 5, c.green);
+      rect(0, 40, 160, 1, c.rim);
+      // Keep the monster's 2× sprite area clear of the prompt, as on the device.
+      ["..##..##", ".########", "##########", "##.####.##", "##########", ".##.##.##"].forEach((pixels, y) =>
+        [...pixels].forEach((pixel, x) => { if (pixel === "#") rect(134 + x * 2, 16 + y * 2, 2, 2, "#e09c4e"); }));
+      if (chineseAnswers) asciiFit(prompt, 2, 13, 128, 25, c.cream, true);
+      else wrapped(prompt, 2, 12, 128, 27, c.yellow);
+
+      const span = (left, right, y, edge) => {
+        rect(left, y, right - left + 1, 1, c.rim);
+        if (!edge) rect(left + 1, y, right - left - 1, 1, c.card);
+      };
+      labels.forEach((value, slot) => {
+        if (fallback) {
+          const y = 43 + slot * 17;
+          rect(4, y, 152, 15, c.rim);
+          rect(5, y + 1, 150, 13, c.card);
+          text(value, 10, y + 2, c.cream, 1, true);
+          return;
+        }
+        const [x, y, w, h] = crossCards[slot];
+        for (let row = 0; row < h; row++) {
+          const edge = row === 0 || row === h - 1;
+          const inset = Math.max(0, 3 - Math.abs(row - Math.floor(h / 2)));
+          const left = x + Math.max(Number(edge), slot === 1 ? inset : 0);
+          const right = x + w - 1 - Math.max(Number(edge), slot === 3 ? inset : 0);
+          const depth = slot === 0 ? h - 1 - row : row;
+          const center = x + Math.floor(w / 2);
+          if ((slot === 0 || slot === 2) && depth < 3) {
+            span(left, center - 3 + depth, y + row, edge);
+            span(center + 3 - depth, right, y + row, edge);
+          } else {
+            span(left, right, y + row, edge);
+            if ((slot === 0 || slot === 2) && depth === 3) rect(center, y + row, 1, 1, c.rim);
+          }
+        }
+        if (chineseAnswers) wrapped(value, x + 4, y + 1, w - 8, h - 2, c.cream);
+        else asciiFit(value, x + 4, y + 1, w - 8, h - 2, c.cream);
+      });
+      rect(0, 113, 160, 1, c.card);
+      rect(0, 126, 160, 2, c.card);
+      wrapped("方向选 A不会 B退", 35, 113, 123, 12, c.cream);
+      canvas.setAttribute("aria-label", (chineseAnswers ? "英选汉" : "汉选英") + " · " + prompt + " · " + labels.join(" / "));
+    }
+
+    // Five bitmap columns per glyph, copied from FONT5X7 in display_st7735.h.
+    const asciiPixels = atob("AAAAAAAAAF8AAAAHAAcAFH8UfxQkKn8qEiMTCGRiNklVIlAABQMAAAAcIkEAAEEiHAAUCD4IFAgIPggIAFAwAAAICAgICABg" +
+      "YAAAIBAIBAI+UUlFPgBCf0AAQmFRSUYhQUVLMRgUEn8QJ0VFRTk8SklJMAFxCQUDNklJSTYGSUkpHgA2NgAAAFY2AAAIFCJB" +
+      "ABQUFBQUAEEiFAgCAVEJBjJJeUE+fhEREX5/SUlJNj5BQUEif0FBIhx/SUlJQX8JCQkBPkFJSXp/CAgIfwBBf0EAIEBBPwF/" +
+      "CBQiQX9AQEBAfwIMAn9/BAgQfz5BQUE+fwkJCQY+QVEhXn8JGSlGRklJSTEBAX8BAT9AQEA/HyBAIB8/QDhAP2MUCBRjBwhw" +
+      "CAdhUUlFQwB/QUEAAgQIECAAQUF/AAQCAQIEQEBAQEAAAQIEACBUVFR4f0hERDg4REREIDhEREh/OFRUVBgIfgkBAgxSUlI+" +
+      "fwgEBHgARH1AACBARD0AfxAoRAAAQX9AAHwEGAR4fAgEBHg4REREOHwUFBQICBQUGHx8CAQECEhUVFQgBD9EQCA8QEAgfBwg" +
+      "QCAcPEAwQDxEKBAoRAxQUFA8RGRUTEQACDZBAAAAfwAAAEE2CAAQCAgQCA==");
+    let preview = [];
+    let previewTimer;
+
+    function renderQuizPreview() {
+      const index = Number(byId("previewWord").value);
+      const row = preview[index];
+      if (!row) return drawQuizPreview();
+      drawQuizPreview(row, [row, ...distractors(preview, index).map(id => preview[id])], index, preview.length);
+    }
+
+    function refreshPreview() {
+      const source = byId("packCsv").value;
+      const issues = [];
+      let rows = [];
+      try {
+        rows = previewRows(source);
+      } catch (error) {
+        issues.push(error.message);
+      }
+      const complete = rows.filter(({ fields }) => fields.length === 4 && fields.every(Boolean));
+      for (const row of rows) {
+        if (!complete.includes(row)) issues.push("第 " + row.line + " 行须填写四列。");
+        const missing = [...new Set(row.fields.filter((_, i) => i >= 2).join(""))].filter(char => !hasGlyph(char));
+        if (missing.length) issues.push("第 " + row.line + " 行 " + row.en + " · 掌机字库缺字 " + missing.join(" "));
+        for (const col of [2, 3]) {
+          if (row.fields[col] && encoder.encode(row.fields[col]).length > fieldLimits[col]) {
+            issues.push("第 " + row.line + " 行 " + row.en + " · " + (col === 2 ? "简短" : "完整") +
+              "释义超过 " + fieldLimits[col] + " 个 UTF-8 字节，须缩短后才能制作。");
+          }
+        }
+      }
+      preview = complete.length >= 4 && complete.length <= 1000 ? complete : [];
+      preview.forEach((row, index) => {
+        const options = [row, ...distractors(preview, index).map(id => preview[id])];
+        const answers = options.map(word => word.fields[2]);
+        const { fallback, labels } = quizLayout(answers, "en");
+        if (new Set(answers.map(text => text.normalize("NFKC").replace(/\s+/g, ""))).size < 4) {
+          issues.push("第 " + row.line + " 行 " + row.en + " · 四选项有重复释义");
+        }
+        const clipped = fallback ? labels.some(label => textWidth(label) > 150) :
+          labels.some((label, slot) => mixedLines(label, crossCards[slot][2] - 8).clipped);
+        if (clipped || mixedLines(row.fields[3], 128).clipped) {
+          issues.push("第 " + row.line + " 行 " + row.en + " · 中文超长，掌机题面将截断");
+        }
+      });
+      const select = byId("previewWord");
+      const selected = select.value;
+      select.replaceChildren(...preview.map((row, index) => {
+        const option = document.createElement("option");
+        option.value = index;
+        option.textContent = row.en;
+        return option;
+      }));
+      if (selected !== "" && Number(selected) < preview.length) select.value = selected;
+      select.disabled = !preview.length;
+      byId("qualitySummary").textContent = !source.trim() ? "填写词条后自动检查。" :
+        rows.length + " 个词条 · " + issues.length + " 项提示" + (rows.length < 4 || rows.length > 1000 ? " · 制作须有 4–1000 个词条" : "");
+      byId("qualityIssues").replaceChildren(...issues.map(issue => {
+        const item = document.createElement("li");
+        item.textContent = issue;
+        return item;
+      }));
+      renderQuizPreview();
+      return rows;
     }
 
     const starterPacks = [
@@ -1020,7 +1516,32 @@
     }
 
     function packFromForm() {
-      return buildPack(byId("packName").value, byId("packCsv").value);
+      clearTimeout(previewTimer);
+      return buildPack(byId("packName").value, refreshPreview());
+    }
+
+    const targetSlot = () => Number(byId("targetSlot").value) || 1;
+    function slotStatus(slot) {
+      const s = info?.snapshot;
+      if (s?.activePack === slot) return "current";
+      if (!Number.isInteger(s?.packMask)) return "unknown";
+      return bitOn(s.packMask, slot) ? "installed" : "empty";
+    }
+
+    function overwriteHint(slot) {
+      const state = slotStatus(slot);
+      if (state === "current") return "槽位 " + slot + " 正在使用，导入将覆盖原词书。";
+      if (state === "installed") return "槽位 " + slot + " 已有词书，导入将覆盖原词书。";
+      if (state === "empty") return "槽位 " + slot + " 为空。";
+      return "槽位 " + slot + " 状态未知。若槽位已有词书，导入将覆盖。";
+    }
+
+    function renderSlotHint() {
+      byId("slotHint").textContent = info ? overwriteHint(targetSlot()) : "连接掌机后可检查目标槽位。";
+    }
+
+    function confirmImport(name, slot) {
+      return confirm("将「" + name + "」导入槽位 " + slot + "？\n" + overwriteHint(slot));
     }
 
     const tabs = [...document.querySelectorAll('[role="tab"]')];
@@ -1054,6 +1575,8 @@
       button.addEventListener("click", () => {
         byId("packName").value = name;
         byId("packCsv").value = sampleCsv(groups);
+        clearTimeout(previewTimer);
+        refreshPreview();
         notice("已填入 " + name + "。");
       });
       byId("sampleButtons").append(button);
@@ -1094,20 +1617,37 @@
         status.textContent = "还原分块 " + (seq + 1) + "/" + chunks;
       }
       status.textContent = "掌机正在校验并写入存档…";
-      await link.request("BACKUP_END", {}, 15000);
+      try {
+        await link.request("BACKUP_END", {}, 15000);
+      } catch (error) {
+        if (error.code === "backup") throw new Error("还原失败。请切回备份时使用的同一本词书再试，并确认备份文件完整。");
+        throw error;
+      }
       status.textContent = "存档还原成功！";
       await refresh(link);
-      notice("整机存档已成功还原。");
+      notice("当前词书与宠物档案已还原。");
     }
 
     byId("backupBtn").addEventListener("click", () => deviceAction(async link => {
       const status = byId("backupStatus");
-      status.textContent = "正在从掌机读取完整存档…";
-      const bytes = await link.exportBackup();
+      status.textContent = "正在从掌机读取当前词书与宠物档案…";
+      const progress = byId("backupProgress");
+      progress.removeAttribute("value");
+      let bytes;
+      try {
+        bytes = await link.exportBackup();
+        if (!bytes.length) throw new Error("掌机未返回存档。");
+      } catch (error) {
+        progress.value = 0;
+        status.textContent = "备份失败";
+        throw error;
+      }
+      progress.max = bytes.length;
+      progress.value = bytes.length;
       const name = "WordPet-Backup-" + new Date().toISOString().slice(0, 10) + ".wpb";
       download(bytes, "application/octet-stream", name);
       status.textContent = "已备份 " + bytes.length + " 字节";
-      notice("整机存档已下载：" + name);
+      notice("备份已下载：" + name);
     }));
     byId("restoreBtn").addEventListener("click", () => {
       const input = byId("restoreFile");
@@ -1119,8 +1659,13 @@
       if (!file) return;
       void deviceAction(async link => {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        if (!confirm("确定用「" + file.name + "」覆盖当前掌机进度并还原吗？")) return;
-        await restoreBackupBytes(link, bytes);
+        if (!confirm("请确认掌机已切回备份时使用的词书。用「" + file.name + "」覆盖当前档案？")) return;
+        try {
+          await restoreBackupBytes(link, bytes);
+        } catch (error) {
+          byId("backupStatus").textContent = "还原失败";
+          throw error;
+        }
       });
     });
 
@@ -1135,12 +1680,56 @@
       download("\uFEFF" + csv.replace(/^\uFEFF/, ""), "text/csv;charset=utf-8", "WordPet-" + new Date().toISOString().slice(0, 10) + ".csv");
       notice("学习报告已下载。");
     }));
+    function ankiTsv(csv, bookName, lapsesOnly, lowBoxOnly, legacy = false) {
+      let rows;
+      try {
+        rows = parseCsv(csv);
+      } catch (error) {
+        if (!legacy) throw error;
+        // Older firmware emitted unescaped text and one physical line per entry.
+        rows = csv.trimEnd().split(/\r\n|\n|\r/).map(line => ({ fields: line.split(",") }));
+      }
+      const header = rows.shift()?.fields.join(",").replace(/^\uFEFF/, "");
+      if (header !== "en,pos,cnShort,box,lapses,dueDay") throw new Error("掌机 CSV 缺少词盒或错题次数。");
+      const tsvField = value => {
+        const clean = value.replace(/[\t\r\n]+/g, " ");
+        return clean.includes('"') ? '"' + clean.replace(/"/g, '""') + '"' : clean;
+      };
+      const tag = "WordPet::" + bookName.trim().replace(/\s+/g, "_");
+      return rows.flatMap(({ fields, line }) => {
+        if (legacy && fields.length > 6) fields = [...fields.slice(0, 2), fields.slice(2, -3).join(","), ...fields.slice(-3)];
+        const [word, pos, meaning, box, lapses] = fields;
+        if (fields.length !== 6 || !word || !/^[0-7]$/.test(box) || !/^\d+$/.test(lapses)) {
+          throw new Error("掌机 CSV" + (line ? " 第 " + line + " 行" : "") + "的词盒数据无效。");
+        }
+        if ((lapsesOnly && Number(lapses) < 1) || (lowBoxOnly && Number(box) > 2)) return [];
+        return [[word, (pos + " " + meaning).trim(), box + "/" + lapses, tag].map(tsvField).join("\t")];
+      });
+    }
+
+    byId("exportAnki").addEventListener("click", () => deviceAction(async link => {
+      const name = info.snapshot.packName || (info.snapshot.activePack ? "槽位" + info.snapshot.activePack : "内置600词");
+      const lapses = byId("ankiLapses").checked;
+      const lowBox = byId("ankiLowBox").checked;
+      const csv = await link.exportCsv();
+      const rows = ankiTsv(csv, name, lapses, lowBox, !link.modernCsv);
+      if (!rows.length) return notice("当前词书没有符合筛选条件的词条。");
+      download(rows.join("\r\n") + "\r\n", "text/tab-separated-values;charset=utf-8", "WordPet-Anki-" + new Date().toISOString().slice(0, 10) + ".tsv");
+      notice("已导出 " + rows.length + " 个 Anki 词条。");
+    }));
+    byId("packCsv").addEventListener("input", () => {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(refreshPreview, 160);
+    });
+    byId("targetSlot").addEventListener("change", renderSlotHint);
+    byId("previewDirection").addEventListener("change", renderQuizPreview);
+    byId("previewWord").addEventListener("change", renderQuizPreview);
     byId("packForm").addEventListener("submit", event => {
       event.preventDefault();
       void deviceAction(async link => {
         const pack = packFromForm();
-        const slot = Number(byId("targetSlot").value) || 1;
-        if (!confirm("将导入「" + byId("packName").value.trim() + "」到槽位 " + slot + "。槽位中原有词库将被替换，继续吗？")) return;
+        const slot = targetSlot();
+        if (!confirmImport(byId("packName").value.trim(), slot)) return;
         await uploadPack(link, pack, slot);
       });
     });
@@ -1151,8 +1740,8 @@
       void deviceAction(async link => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (bytes.length < 40 || String.fromCharCode(...bytes.subarray(0, 4)) !== "WPK1") throw new Error("不是有效的 .wpk 词库文件。");
-        const slot = Number(byId("targetSlot").value) || 1;
-        if (!confirm("将本地词书「" + file.name + "」刷入槽位 " + slot + "，继续吗？")) return;
+        const slot = targetSlot();
+        if (!confirmImport(file.name, slot)) return;
         await uploadPack(link, bytes, slot);
       });
     });
@@ -1175,7 +1764,7 @@
       }));
     });
     byId("deletePack").addEventListener("click", () => {
-      const slot = Number(byId("targetSlot").value) || 1;
+      const slot = targetSlot();
       if (!confirm("将删除掌机槽位 " + slot + " 的自定义词库，继续吗？")) return;
       void deviceAction(async link => {
         await link.request("PACK_DELETE", { packId: slot });
@@ -1203,8 +1792,8 @@
         flashBtn.dataset.device = "";
         flashBtn.textContent = "刷入掌机";
         flashBtn.addEventListener("click", () => deviceAction(async link => {
-          const slot = Number(byId("targetSlot").value) || 1;
-          if (!confirm("将「" + book.title + "（" + book.count + "词）」刷入掌机槽位 " + slot + "？")) return;
+          const slot = targetSlot();
+          if (!confirmImport(book.title + "（" + book.count + "词）", slot)) return;
           byId("uploadDetail").textContent = "正在下载 " + book.title + "…";
           const res = await fetch("books/" + book.wpk);
           if (!res.ok) throw new Error("下载词书失败 (HTTP " + res.status + ")。");
@@ -1258,6 +1847,7 @@
       ? "掌机 Wi-Fi 模式 · 可离线查看学习记录、同步时间和导入词库。"
       : "用 USB-C 数据线连接掌机，查看学习记录、同步时间或导入词库。";
     render(null);
+    refreshPreview();
     updateControls();
     if (httpMode) void toggleConnection();
     else if (!serialAvailable) notice("当前浏览器无法使用 WebSerial。请在掌机开启家长模式，加入 WordPet-XXXX 后打开 http://192.168.4.1。");

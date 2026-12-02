@@ -139,6 +139,10 @@ private:
       static constexpr char request[] = "{\"cmd\":\"INFO\"}";
       sendCommand(request, sizeof(request) - 1);
     });
+    server_.on("/api/profile", HTTP_GET, [this]() {
+      static constexpr char request[] = "{\"cmd\":\"PROFILE\"}";
+      sendCommand(request, sizeof(request) - 1);
+    });
     server_.on("/api/cmd", HTTP_POST, [this]() { handlePost(); });
     server_.on("/api/export.csv", HTTP_GET, [this]() { serveCsv(); });
     server_.on("/api/backup.wpb", HTTP_GET, [this]() { serveBackup(); });
