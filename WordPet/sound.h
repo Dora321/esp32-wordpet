@@ -45,7 +45,7 @@ public:
   }
 
   void playBoot()    { static const ToneNote s[] = {{523,70},{659,70},{784,70},{1047,140}}; play(s, 4); }
-  void playMove()    { static const ToneNote s[] = {{880,22}}; play(s, 1); }
+  void playMove()    { static const ToneNote s[] = {{880,32}}; play(s, 1); }
   void playSelect()  { static const ToneNote s[] = {{1047,35},{1319,45}}; play(s, 2); }
   void playBack()    { static const ToneNote s[] = {{659,35},{440,45}}; play(s, 2); }
   void playCorrect() { static const ToneNote s[] = {{587,55},{784,55},{1175,110}}; play(s, 3); }
@@ -72,7 +72,7 @@ public:
   void playMonsterDefeat() { static const ToneNote s[] = {{659,50},{784,50},{1047,55},{1319,140}}; play(s, 4); }
   void playDontKnow()      { static const ToneNote s[] = {{494,45},{440,65}}; play(s, 2); }
   void playChest()         { static const ToneNote s[] = {{523,55},{659,55},{784,55},{1047,70},{1319,140}}; play(s, 5); }
-  void playWobble()        { static const ToneNote s[] = {{220,30}}; play(s, 1); }
+  void playWobble()        { static const ToneNote s[] = {{220,34}}; play(s, 1); }
 
 private:
   ToneNote dynBuf[8]{};

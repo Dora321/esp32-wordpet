@@ -4,6 +4,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from verify_gb2312 import glyph_codepoints
+
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|("(?:\\.|[^"\\\n])*")|\'(?:\\.|[^\'\\\n])*\'', re.S)
 DISALLOWED = frozenset("→★☆≥")
@@ -26,13 +28,23 @@ def main():
     )
     firmware = ROOT / "WordPet"
     header = (firmware / "cn_font12.h").read_text(encoding="ascii")
-    array = re.search(r"\bCN_FONT_CPS\[[^\]]+\] PROGMEM = \{(.*?)\};", header, re.S)
-    if not array:
-        raise SystemExit("Missing CN_FONT_CPS in cn_font12.h")
-    glyphs = {chr(int(cp, 16)) for cp in re.findall(r"0x[0-9a-fA-F]+", array[1])}
+    glyphs = set(map(chr, glyph_codepoints(header)))
     glyphs.update(map(chr, range(32, 127)))
     errors = []
+    firmware_source = (firmware / "WordPet.ino").read_text(encoding="utf-8")
+    gift_lines = re.search(r'LINES\[\] = \{(.*?)\};', firmware_source, re.S)
+    assert gift_lines, "Missing pet gift lines"
+    gift_text = re.findall(r'"([^"]+)"', gift_lines[1])
+    assert len(gift_text) == 12
+    for line in gift_text:
+        assert sum(6 if char.isascii() else 12 for char in line + " 碎片+1") <= 142, line
     added = set()
+    v37_firmware = set()
+    for path in sorted(firmware.glob("*.ino")) + sorted(firmware.glob("*.h")):
+        name = path.relative_to(ROOT).as_posix()
+        result = subprocess.run(["git", "show", f"292dcd8:{name}"], cwd=ROOT, capture_output=True)
+        v37_firmware.update(strings(path.read_text(encoding="utf-8-sig")) -
+                            strings(result.stdout.decode("utf-8-sig")))
     paths = sorted(firmware.glob("*.ino")) + sorted(firmware.glob("*.h"))
     for path in paths:
         name = path.relative_to(ROOT).as_posix()
@@ -47,6 +59,11 @@ def main():
             if expanded.isascii():
                 continue
             added.add(literal)
+            if literal in v37_firmware:
+                try:
+                    expanded.encode("gb2312")
+                except UnicodeEncodeError:
+                    errors.append(f"{name}: {literal} is outside GB2312")
             missing = ((set(expanded) - glyphs) | (set(expanded) & DISALLOWED))
             if missing:
                 errors.append(f"{name}: {literal} ({', '.join(f'U+{ord(ch):04X}' for ch in sorted(missing))})")

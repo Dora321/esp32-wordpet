@@ -75,11 +75,11 @@ inline void drawGrowingEgg(DisplayST7735& d, int cx, int baseY, uint8_t progress
 
 inline void drawPetWithBranch(DisplayST7735& d, int cx, int baseY, uint8_t stage,
                               uint8_t branch, PetMoodAnim anim, uint32_t nowMs, int scale = 2,
-                              uint8_t egg = 0, const uint8_t* worn = nullptr) {
+                              uint8_t egg = 0, const uint8_t* worn = nullptr, uint8_t skin = 0) {
   if (scale <= 0) return;
   if (!stage) { WordPetArt::drawGrowingEgg(d, cx, baseY, egg, nowMs, scale); return; }
   const bool customHat = worn && worn[0] && worn[0] != 3;
-  drawPet(d, cx, baseY, stage, anim, nowMs, scale, !customHat);
+  drawPet(d, cx, baseY, encodePetStage(stage, skin), anim, nowMs, scale, !customHat);
 
   int bob, tilt;
   petMotion(stage, anim, nowMs, bob, tilt);

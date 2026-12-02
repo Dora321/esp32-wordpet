@@ -1,5 +1,6 @@
 #pragma once
 #include "display_st7735.h"
+#include "pet_palette.h"
 
 enum PetMoodAnim : uint8_t {
   ANIM_IDLE = 0,
@@ -10,7 +11,17 @@ enum PetMoodAnim : uint8_t {
 };
 
 // Palette map for pixel art strings ('.' = transparent)
-inline uint16_t spriteColor(char ch, uint8_t stage) {
+inline uint16_t spriteColor(char ch, uint8_t encoded, bool pet = false) {
+  const uint8_t stage = petStageOf(encoded);
+  if (pet || petSkinOf(encoded)) {
+    const auto& palette = petPalette(encoded);
+    switch (ch) {
+      case 'W': return palette.white;
+      case 'C': return palette.cream;
+      case 'O': return stage == 3 ? rgb565(184, 134, 255) : palette.orange;
+      case 'K': return palette.ink;
+    }
+  }
   switch (ch) {
     case 'K': return rgb565(42, 34, 54);     // dark outline
     case 'W': return rgb565(255, 250, 238);  // cream/white fur
@@ -31,13 +42,13 @@ inline uint16_t spriteColor(char ch, uint8_t stage) {
   }
 }
 
-inline void drawPixelArt(DisplayST7735& d, int x, int y, const char* const* rows, int w, int h, int scale, uint8_t stage) {
+inline void drawPixelArt(DisplayST7735& d, int x, int y, const char* const* rows, int w, int h, int scale, uint8_t stage, bool pet = false) {
   for (int r = 0; r < h; ++r) {
     const char* line = rows[r];
     for (int c = 0; c < w; ++c) {
       char ch = line[c];
       if (ch == '.' || ch == ' ') continue;
-      uint16_t col = spriteColor(ch, stage);
+      uint16_t col = spriteColor(ch, stage, pet);
       if (scale == 1) d.pixel(x + c, y + r, col);
       else d.fillRect(x + c * scale, y + r * scale, scale, scale, col);
     }
@@ -182,8 +193,10 @@ inline void petMotion(uint8_t stage, PetMoodAnim anim, uint32_t nowMs, int& bob,
 
 }
 
-inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodAnim anim,
+inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t encoded, PetMoodAnim anim,
                     uint32_t nowMs, int scale = 2, bool builtInHat = true) {
+  const uint8_t stage = petStageOf(encoded);
+  const auto& palette = petPalette(encoded);
   int bob, tiltX;
   petMotion(stage, anim, nowMs, bob, tiltX);
   // Ground shadow
@@ -213,14 +226,14 @@ inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodA
 
   // Wagging tail behind body
   int tailSwing = ((nowMs / 280) % 2) ? 0 : 2;
-  d.fillRect(x + 16 * scale, y + (11 - tailSwing) * scale, 2 * scale, 4 * scale, spriteColor('O', stage));
-  d.fillRect(x + 17 * scale, y + (9 - tailSwing) * scale, 2 * scale, 2 * scale, spriteColor('W', stage));
+  d.fillRect(x + 16 * scale, y + (11 - tailSwing) * scale, 2 * scale, 4 * scale, spriteColor('O', encoded, true));
+  d.fillRect(x + 17 * scale, y + (9 - tailSwing) * scale, 2 * scale, 2 * scale, palette.white);
 
   // Base kitty body
-  drawPixelArt(d, x, y, SPR_CAT_BASE, 18, 18, scale, stage);
+  drawPixelArt(d, x, y, SPR_CAT_BASE, 18, 18, scale, encoded, true);
 
   // Expressive eyes & mouth
-  uint16_t eyeCol = rgb565(42, 34, 54);
+  uint16_t eyeCol = palette.eye;
   uint16_t mouthCol = rgb565(236, 98, 130);
   bool blink = ((nowMs / 220) % 16 == 0);
 
@@ -256,6 +269,8 @@ inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodA
   } else {
     // Normal idle cute eyes with white sparkle highlight
     if (blink) {
+      d.fillRect(x + 5 * scale, y + 6 * scale, 2 * scale, scale, palette.white);
+      d.fillRect(x + 11 * scale, y + 6 * scale, 2 * scale, scale, palette.white);
       d.fillRect(x + 5 * scale, y + 7 * scale, 2 * scale, scale, eyeCol);
       d.fillRect(x + 11 * scale, y + 7 * scale, 2 * scale, scale, eyeCol);
     } else {

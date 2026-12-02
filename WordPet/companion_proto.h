@@ -373,7 +373,7 @@ private:
   using Fields = wp_companion_detail::CommandFields;
   using Value = wp_companion_detail::Value;
   static constexpr uint32_t MAX_PACK_BYTES = 131072;
-  static constexpr uint32_t MAX_BACKUP_BYTES = 8192;
+  static constexpr uint32_t MAX_BACKUP_BYTES = 8448;
   static constexpr uint8_t  BACKUP_UPLOAD_ID = 0xFE;
   static constexpr uint8_t MAX_WEAK_WORDS = 16;
   static constexpr uint16_t MAX_DAY_LOGS = 30;

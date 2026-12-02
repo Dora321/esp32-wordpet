@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ImageFont
 
-from gen_gb2312_font import FONT_HEADER, FONT_PATH, OUT_DIR, collect_glyphs, render_glyph
+from gen_gb2312_font import FONT_HEADER, FONT_PATH, OUT_DIR, CJK_FIRST, CJK_LAST, collect_glyphs, render_glyph
 
 
 def array_values(header, name):
@@ -20,10 +20,25 @@ def array_values(header, name):
     return [int(value, 16) for value in re.findall(r"0x[0-9A-Fa-f]+", array[1])]
 
 
+def glyph_codepoints(header):
+    bitmap = array_values(header, "CN_FONT_CJK_BITS")
+    rank = array_values(header, "CN_FONT_CJK_RANK")
+    punct = array_values(header, "CN_FONT_PUNCT_CPS")
+    assert len(bitmap) == 2613 and len(rank) == 82 and len(punct) == 21
+    count = sum(cp < CJK_FIRST for cp in punct)
+    for block, value in enumerate(rank):
+        assert count == value, f"Bad rank at block {block}"
+        count += sum(byte.bit_count() for byte in bitmap[block * 32:(block + 1) * 32])
+    hanzi = [cp for cp in range(CJK_FIRST, CJK_LAST + 1)
+             if bitmap[(cp - CJK_FIRST) // 8] & (1 << ((cp - CJK_FIRST) % 8))]
+    assert len(hanzi) + len(punct) == 6784
+    return sorted(hanzi + punct)
+
+
 def verify_font(reference_path):
     header = FONT_HEADER.read_text(encoding="ascii")
     chars = collect_glyphs()
-    codepoints = array_values(header, "CN_FONT_CPS")
+    codepoints = glyph_codepoints(header)
     payload = bytes(array_values(header, "CN_FONT_BITS"))
     assert codepoints == [ord(ch) for ch in chars], "Glyph index differs from source coverage"
     assert len(payload) == len(chars) * 18, "Packing is not 18 bytes per glyph"
@@ -38,8 +53,13 @@ def verify_font(reference_path):
             assert f"{packed:0144b}" == expected, f"Unpacked pixels differ for U+{ord(ch):04X}"
             rows = [int(expected[start:start + 12], 2) for start in range(0, 144, 12)]
             reference.write(struct.pack("<13H", ord(ch), *rows))
-    print(f"SimSun: {len(chars):,} glyphs match pixel for pixel, zero clipping, "
-          f"{len(codepoints) * 2 + len(payload):,} PROGMEM bytes.", flush=True)
+    old_header = subprocess.check_output(
+        ["git", "show", "292dcd8:WordPet/cn_font12.h"], cwd=OUT_DIR
+    ).decode("ascii")
+    assert codepoints == array_values(old_header, "CN_FONT_CPS")
+    assert payload == bytes(array_values(old_header, "CN_FONT_BITS"))
+    print(f"SimSun: {len(chars):,} glyphs match Pillow and the v3.6 firmware pixel for pixel.",
+          flush=True)
 
 
 def make_pack(count):
@@ -109,9 +129,9 @@ HOST_TEST = r"""
 #include "storage_v2.h"
 
 static_assert(WP_CN_FONT_PACKED == 1);
-static_assert(sizeof(CN_FONT_CPS) == CN_FONT_COUNT * 2u);
+static_assert(sizeof(CN_FONT_PUNCT_CPS) == 42);
 static_assert(sizeof(CN_FONT_BITS) == CN_FONT_COUNT * 18u);
-static_assert(sizeof(CN_FONT_CPS) + sizeof(CN_FONT_BITS) < 140000);
+static_assert(sizeof(CN_FONT_CJK_BITS) + sizeof(CN_FONT_CJK_RANK) == 2777);
 static_assert(sizeof(VocabPackManager) < 128);
 
 std::vector<uint8_t> readFile(const char* path) {
@@ -131,7 +151,7 @@ void checkFont() {
   size_t offset = 0;
   for (uint32_t cp = 0; cp <= 0xFFFF; ++cp) {
     const bool exists = offset < expected.size() && getLe16(&expected[offset]) == cp;
-    assert(wpFindCnGlyph12(static_cast<uint16_t>(cp), rows) == exists);
+    assert(cnFontFind(static_cast<uint16_t>(cp), rows) == exists);
     if (!exists) continue;
     offset += 2;
     for (uint16_t row : rows) {
@@ -153,7 +173,7 @@ uint32_t checkBuiltIn(VocabProvider& provider) {
     const VocabWord& expected = VOCAB_LIST[i];
     assert(provider.getWord(i, word));
     assert(std::strcmp(word.en, expected.en) == 0 && word.posId == expected.posId);
-    assert(std::strcmp(word.pos, expected.pos) == 0);
+    assert(std::strcmp(word.pos, VOCAB_POS_LABELS[expected.posId]) == 0);
     assert(std::strcmp(word.cnShort, expected.cnShort) == 0);
     assert(std::strcmp(word.cnFull, expected.cnFull) == 0);
     assert(std::memcmp(word.distractors, expected.distractors, sizeof(word.distractors)) == 0);
@@ -165,7 +185,7 @@ uint32_t checkBuiltIn(VocabProvider& provider) {
                         std::strlen(expected.cnShort)) ^ expected.posId;
   }
   assert(!provider.getWord(600, word));
-  assert(provider.packCrc == legacyCrc);
+  assert(provider.packCrc == legacyCrc && legacyCrc == 0x8CD080DBu);
   return legacyCrc;
 }
 

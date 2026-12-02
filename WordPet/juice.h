@@ -196,14 +196,15 @@ private:
   }
 
   static void drawBarSprite(DisplayST7735& d, int x, int y, const char* const* rows,
-                            int size, uint8_t stage) {
+                            int size, uint8_t stage, bool pet = false) {
     int start = max(0, BarTop - y);
     int end = min(size, MeterTop - y);
     if (start >= end) return;
-    drawPixelArt(d, x, y + start, rows + start, size, end - start, 1, stage);
+    drawPixelArt(d, x, y + start, rows + start, size, end - start, 1, stage, pet);
   }
 
-  static void drawBarPet(DisplayST7735& d, uint8_t stage, int jump) {
+  static void drawBarPet(DisplayST7735& d, uint8_t encoded, int jump) {
+    const uint8_t stage = petStageOf(encoded);
     const int x = 14;
     const int baseY = 125;
     const int y = baseY - 10 - jump;
@@ -216,11 +217,11 @@ private:
       return;
     }
 
-    drawBarSprite(d, x, y, SPR_CAT_BASE, 18, stage);
+    drawBarSprite(d, x, y, SPR_CAT_BASE, 18, encoded, true);
     if (stage == 2) drawBarSprite(d, x, y, SPR_SCHOLAR_ACC, 18, stage);
     if (stage >= 3) drawBarSprite(d, x, y - 2, SPR_WIZARD_ACC, 18, stage);
 
-    uint16_t ink = spriteColor('K', stage);
+    uint16_t ink = petPalette(encoded).eye;
     if (jump) {
       for (int eyeX : {x + 5, x + 11}) {
         d.pixel(eyeX, y + 7, ink);

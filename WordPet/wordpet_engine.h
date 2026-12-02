@@ -279,6 +279,13 @@ public:
     return mode != IDLE ? &items[itemIndex] : nullptr;
   }
 
+  bool canPromoteItem(uint16_t index) const {
+    if (mode != DAILY_EXPEDITION || index >= itemCount) return false;
+    const ExpeditionItem& item = items[index];
+    return !item.isRequeue && (item.isDue || item.isNew) &&
+           !firstAnsweredToday(item.wordIdx) && words[item.wordIdx].box < 7;
+  }
+
   void markFlashcardKnown(uint16_t wordIdx) {
     if (wordIdx < vocabCount) setBit(queuedForQuizBits, wordIdx);
   }
@@ -313,7 +320,7 @@ public:
     return submitAnswer(correct, currentQuestionType(), isDontKnow);
   }
 
-  AnswerOutcome submitAnswer(bool correct, QuestionType type, bool isDontKnow = false) {
+  AnswerOutcome submitAnswer(bool correct, QuestionType type, bool isDontKnow = false, bool preserveCombo = false) {
     AnswerOutcome result{};
     if ((mode != DAILY_EXPEDITION && mode != FREE_PRACTICE) || !currentItem()) return result;
 
@@ -339,8 +346,10 @@ public:
       ++item.stageStep;
       result.monsterDefeated = --item.hp == 0;
     } else {
-      result.comboBroken = combo_ > 0;
-      combo_ = 0;
+      if (!preserveCombo) {
+        result.comboBroken = combo_ > 0;
+        combo_ = 0;
+      }
       if (!isDontKnow) pet.mood = pet.mood > 6 ? pet.mood - 6 : 0;
     }
     result.combo = combo_;

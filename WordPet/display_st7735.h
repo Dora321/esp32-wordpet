@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include "cn_font12.h"
+#include "row_bands.h"
 
 // Xueersi XiaoMiao ESP32 TFT (ST7735 160x128 landscape) pins
 constexpr int PIN_TFT_SCK  = 18;
@@ -10,9 +11,6 @@ constexpr int PIN_TFT_RES  = 19; // Shared with SD_MISO on board; keep SD_CS HIG
 constexpr int PIN_TFT_CS   = 5;
 constexpr int PIN_TFT_DC   = 4;
 constexpr int PIN_SD_CS    = 22; // Deselect inserted TF card so it never drives GPIO 19
-
-constexpr int SCREEN_W = 160;
-constexpr int SCREEN_H = 128;
 
 // RGB888 -> RGB565 helper (native endian; framebuffer stores big-endian for fast SPI flush)
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
@@ -160,6 +158,7 @@ public:
   }
 
   void begin() {
+    forceFull = true;
     // Keep inserted TF card deselected (Hi-Z on MISO/GPIO 19) before touching TFT_RES
     pinMode(PIN_SD_CS, OUTPUT);
     digitalWrite(PIN_SD_CS, HIGH);
@@ -425,27 +424,42 @@ public:
     }
   }
 
-  void show() {
-    const uint8_t caset[] = {0x00, 0x00, 0x00, (uint8_t)(SCREEN_W - 1)};
-    const uint8_t raset[] = {0x00, 0x00, 0x00, (uint8_t)(SCREEN_H - 1)};
-    spi.beginTransaction(tftSpiSettings());
-    writeCmdData(0x2A, caset, 4);
-    writeCmdData(0x2B, raset, 4);
+  void show(uint32_t now = millis()) {
+    RowBands bands = dirtyRows(fb, rowHash);
+    if (forceFull || now - lastFullFlushMs >= 2000 || bands.dirty > 96) {
+      bands.count = 1;
+      bands.ranges[0] = {0, SCREEN_H - 1};
+      forceFull = false;
+      lastFullFlushMs = now;
+    }
+    if (!bands.count) return;
 
-    digitalWrite(PIN_TFT_CS, LOW);
-    digitalWrite(PIN_TFT_DC, LOW);
-    spi.write(0x2C); // RAMWR
-    digitalWrite(PIN_TFT_DC, HIGH);
-    spi.writeBytes((const uint8_t*)fb, sizeof(fb));
-    digitalWrite(PIN_TFT_CS, HIGH);
+    spi.beginTransaction(tftSpiSettings());
+    for (uint8_t i = 0; i < bands.count; ++i) {
+      const RowBand band = bands.ranges[i];
+      const uint8_t caset[] = {0, 0, 0, SCREEN_W - 1};
+      const uint8_t raset[] = {0, band.first, 0, band.last};
+      writeCmdData(0x2A, caset, sizeof(caset));
+      writeCmdData(0x2B, raset, sizeof(raset));
+      digitalWrite(PIN_TFT_CS, LOW);
+      digitalWrite(PIN_TFT_DC, LOW);
+      spi.write(0x2C); // RAMWR
+      digitalWrite(PIN_TFT_DC, HIGH);
+      spi.writeBytes(reinterpret_cast<const uint8_t*>(fb + band.first * SCREEN_W),
+                     (band.last - band.first + 1) * SCREEN_W * sizeof(fb[0]));
+      digitalWrite(PIN_TFT_CS, HIGH);
+    }
     spi.endTransaction();
   }
 
 private:
   SPIClass spi{HSPI};
+  uint64_t rowHash[SCREEN_H]{};
+  bool forceFull = true;
+  uint32_t lastFullFlushMs = 0;
 
   static SPISettings tftSpiSettings() {
-    return SPISettings(26000000, MSBFIRST, SPI_MODE0);
+    return SPISettings(27000000, MSBFIRST, SPI_MODE0);
   }
 
   static int nextTextGlyph(const char*& s, uint16_t& cp) {

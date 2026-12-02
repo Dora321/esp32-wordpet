@@ -1,13 +1,14 @@
 #pragma once
 
 #include "gameplay_v3.h"
+#include "rewards_v37.h"
 
 #include <cstring>
 
 // Compact, endian-safe, CRC32-verified full device backup format ("WPB1").
 // Captures 100% of PetSaveV2 + DaySaveV2 + StatSaveV2 + CfgSaveV2 + GameplaySaveV3 +
-// daily bitmaps + WordState[wordCount] + recent DayLogEntry[logCount].
-// WPB2 appends one versioned block containing the packed little-endian v35 and g35 saves.
+// daily bitmaps + WordState[wordCount] + up to 365 DayLogEntry records.
+// WPB2 appends the packed v35 and g35 saves. WPB3 adds a versioned r37 block.
 namespace wp_backup {
 
 static constexpr size_t HEADER_BYTES = 20;
@@ -18,24 +19,34 @@ static constexpr size_t FIXED_PAYLOAD_BYTES =
 static constexpr uint8_t EXTENSION_VER = 1;
 static constexpr size_t EXTENSION_HEADER_BYTES = 3;
 static constexpr size_t EXTENSION_BYTES = EXTENSION_HEADER_BYTES + sizeof(GameplaySaveV35) + sizeof(GrowthSaveV36);
+static constexpr uint8_t REWARD_EXTENSION_VER = 2;
+static constexpr size_t REWARD_EXTENSION_BYTES = EXTENSION_HEADER_BYTES + sizeof(RewardSaveV37);
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "WPB2 packed saves require little endian");
 
-inline size_t backupSize(uint16_t wordCount, uint16_t logCount, bool extended = false) {
+inline size_t backupSize(uint16_t wordCount, uint16_t logCount, bool extended = false, bool rewards = false) {
   return HEADER_BYTES + FIXED_PAYLOAD_BYTES +
          static_cast<size_t>(wordCount) * sizeof(WordState) +
-         static_cast<size_t>(logCount) * sizeof(DayLogEntry) + (extended ? EXTENSION_BYTES : 0);
+         static_cast<size_t>(logCount) * sizeof(DayLogEntry) + (extended ? EXTENSION_BYTES : 0) +
+         (extended && rewards ? REWARD_EXTENSION_BYTES : 0);
 }
+
+struct LogArchive {
+  const uint8_t* bytes = nullptr;
+  uint16_t count = 0;
+};
 
 inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3& v3,
                               const DayLogRing& logs, uint32_t packCrc,
                               uint8_t* out, size_t capacity, const GameplaySaveV35* v35 = nullptr,
-                              const GrowthSaveV36* growth = nullptr) {
+                              const GrowthSaveV36* growth = nullptr,
+                              const RewardSaveV37* rewards = nullptr, LogArchive archive = {}) {
   using namespace wp_storage_detail;
   const uint16_t wordCount = engine.vocabCount;
-  const uint16_t logCount = static_cast<uint16_t>(logs.size());
+  const uint16_t logCount = archive.bytes ? archive.count : static_cast<uint16_t>(logs.size());
   const bool extended = v35 && growth;
-  const size_t total = backupSize(wordCount, logCount, extended);
-  if (!out || capacity < total || wordCount > WP_MAX_WORDS) return 0;
+  const bool rewardExtension = extended && rewards;
+  const size_t total = backupSize(wordCount, logCount, extended, rewardExtension);
+  if (!out || capacity < total || wordCount > WP_MAX_WORDS || logCount > DayLogRing::FILE_CAPACITY) return 0;
 
   uint8_t* p = out + HEADER_BYTES;
   // 1. PetSaveV2 (11B)
@@ -95,15 +106,21 @@ inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3&
   }
 
   // 8. DayLogEntry[logCount]
-  DayLogEntry e{};
-  for (uint16_t i = 0; i < logCount; ++i) {
-    logs.get(i, e);
-    writeLe16(p, e.studyDay); p += 2;
-    writeLe32(p, e.epoch);    p += 4;
-    *p++ = e.answered;
-    *p++ = e.correct;
-    *p++ = e.newLearned;
-    *p++ = e.promoted;
+  if (archive.bytes) {
+    const size_t logBytes = logCount * DayLogRing::RECORD_BYTES;
+    if (archive.bytes != p) std::memmove(p, archive.bytes, logBytes);
+    p += logBytes;
+  } else {
+    DayLogEntry e{};
+    for (uint16_t i = 0; i < logCount; ++i) {
+      logs.get(i, e);
+      writeLe16(p, e.studyDay); p += 2;
+      writeLe32(p, e.epoch);    p += 4;
+      *p++ = e.answered;
+      *p++ = e.correct;
+      *p++ = e.newLearned;
+      *p++ = e.promoted;
+    }
   }
 
   if (extended) {
@@ -112,11 +129,17 @@ inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3&
     p += 2;
     std::memcpy(p, v35, sizeof(*v35));
     std::memcpy(p + sizeof(*v35), growth, sizeof(*growth));
+    p += sizeof(*v35) + sizeof(*growth);
+  }
+  if (rewardExtension) {
+    *p++ = REWARD_EXTENSION_VER;
+    writeLe16(p, sizeof(*rewards));
+    std::memcpy(p + 2, rewards, sizeof(*rewards));
   }
 
   const uint32_t payloadLen = static_cast<uint32_t>(total - HEADER_BYTES);
   const uint32_t payloadCrc = wpCrc32(out + HEADER_BYTES, payloadLen);
-  std::memcpy(out, extended ? "WPB2" : "WPB1", 4);
+  std::memcpy(out, rewardExtension ? "WPB3" : extended ? "WPB2" : "WPB1", 4);
   writeLe16(out + 4, wordCount);
   writeLe32(out + 6, packCrc);
   writeLe16(out + 10, logCount);
@@ -129,10 +152,12 @@ inline bool deserializeBackup(const uint8_t* data, size_t size,
                               uint16_t currentWordCount, uint32_t currentPackCrc,
                               WordPetEngine& engine, GameplaySaveV3& v3, DayLogRing& logs,
                               GameplaySaveV35* v35 = nullptr, GrowthSaveV36* growth = nullptr,
-                              bool* hasExtension = nullptr) {
+                              bool* hasExtension = nullptr, RewardSaveV37* rewards = nullptr,
+                              bool (*persistLogs)(const uint8_t*, size_t) = nullptr) {
   using namespace wp_storage_detail;
   if (!data || size < HEADER_BYTES + FIXED_PAYLOAD_BYTES) return false;
-  const bool extended = std::memcmp(data, "WPB2", 4) == 0;
+  const bool rewardExtension = std::memcmp(data, "WPB3", 4) == 0;
+  const bool extended = rewardExtension || std::memcmp(data, "WPB2", 4) == 0;
   if (!extended && std::memcmp(data, "WPB1", 4) != 0) return false;
   const uint16_t wordCount = readLe16(data + 4);
   const uint32_t packCrc = readLe32(data + 6);
@@ -141,22 +166,33 @@ inline bool deserializeBackup(const uint8_t* data, size_t size,
   const uint32_t payloadCrc = readLe32(data + 16);
 
   if (wordCount == 0 || wordCount > WP_MAX_WORDS || logCount > DayLogRing::FILE_CAPACITY) return false;
-  if (size != backupSize(wordCount, logCount, extended) || payloadLen != size - HEADER_BYTES) return false;
+  if (size != backupSize(wordCount, logCount, extended, rewardExtension) || payloadLen != size - HEADER_BYTES) return false;
   if (wpCrc32(data + HEADER_BYTES, payloadLen) != payloadCrc) return false;
 
-  if (extended) {
-    const uint8_t* ext = data + size - EXTENSION_BYTES;
-    if (ext[0] != EXTENSION_VER || readLe16(ext + 1) != EXTENSION_BYTES - EXTENSION_HEADER_BYTES) return false;
-    ext += EXTENSION_HEADER_BYTES;
-    GrowthSaveV36 restored;
-    std::memcpy(&restored, ext + sizeof(GameplaySaveV35), sizeof(restored));
-    if (ext[0] != 1 || !wp_growth::validSave(restored)) return false;
-    if (v35) std::memcpy(v35, ext, sizeof(*v35));
-    if (growth) *growth = restored;
-  } else if (growth) {
-    *growth = {};
+  RewardSaveV37 restoredRewards;
+  const uint8_t* rewardBlock = data + size - (rewardExtension ? REWARD_EXTENSION_BYTES : 0);
+  if (rewardExtension) {
+    if (rewardBlock[0] != REWARD_EXTENSION_VER || readLe16(rewardBlock + 1) != sizeof(restoredRewards)) return false;
+    std::memcpy(&restoredRewards, rewardBlock + EXTENSION_HEADER_BYTES, sizeof(restoredRewards));
+    if (!wp_rewards::validSave(restoredRewards)) return false;
   }
+  GrowthSaveV36 restoredGrowth;
+  const uint8_t* v35Block = nullptr;
+  if (extended) {
+    const uint8_t* ext = rewardBlock - EXTENSION_BYTES;
+    if (ext[0] != EXTENSION_VER || readLe16(ext + 1) != EXTENSION_BYTES - EXTENSION_HEADER_BYTES) return false;
+    v35Block = ext + EXTENSION_HEADER_BYTES;
+    std::memcpy(&restoredGrowth, v35Block + sizeof(GameplaySaveV35), sizeof(restoredGrowth));
+    if (v35Block[0] != 1 || !wp_growth::validSave(restoredGrowth)) return false;
+  }
+
+  const uint8_t* logBlock = data + backupSize(wordCount, 0);
+  const size_t logBytes = logCount * DayLogRing::RECORD_BYTES;
+  if (persistLogs && !persistLogs(logBlock, logBytes)) return false;
+  if (extended && v35) std::memcpy(v35, v35Block, sizeof(*v35));
+  if (growth) *growth = restoredGrowth;
   if (hasExtension) *hasExtension = extended;
+  if (rewardExtension && rewards) *rewards = restoredRewards;
 
   // All header + full payload CRC32 checks passed above; apply directly in-place
   // (avoids allocating a ~15KB WordPetEngine temporary on ESP32's 8KB loopTask stack!).
@@ -232,19 +268,8 @@ inline bool deserializeBackup(const uint8_t* data, size_t size,
     engine.cfg.activePack = keepActivePack;
   }
 
-  // 8. DayLogRing
-  logs = {};
-  for (uint16_t i = 0; i < logCount; ++i) {
-    DayLogEntry e{};
-    e.studyDay   = readLe16(p); p += 2;
-    e.epoch      = readLe32(p); p += 4;
-    e.answered   = *p++;
-    e.correct    = *p++;
-    e.newLearned = *p++;
-    e.promoted   = *p++;
-    logs.append(e);
-  }
-  return true;
+  // 8. Retain the newest entries for the on-device recent view.
+  return logs.loadBuffer(logBlock, logBytes);
 }
 
 }  // namespace wp_backup

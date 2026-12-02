@@ -33,7 +33,7 @@ static int      sensorLight  = 2000;
 static int      sensorTempAdc = 0;
 static float    sensorTempC  = 24.0f;
 static bool     isNightMode  = false;
-static uint32_t lastSensorMs = 0;
+static uint32_t lastSensorMs = 0, lightSampleSeq = 0;
 static uint16_t sensorLightMv = 0, sensorTempMv = 0;
 static uint16_t lightCalBright = 0;
 static uint8_t  lightCalStep = 0;
@@ -56,6 +56,7 @@ void updateSensors(uint32_t now, bool fastLight, bool diagnostics) {
   int lSum = 0;
   for (int i = 0; i < 4; ++i) lSum += analogRead(PIN_LIGHT_ADC);
   sensorLight = lSum / 4;
+  ++lightSampleSeq;
 
   if (!fastLight) {
     if (epochSyncedThisBoot) {
@@ -131,6 +132,8 @@ enum ScreenId : uint8_t {
   SCR_MULTI,
   SCR_SENSOR_CAL
 };
+void endRadioIfExited(ScreenId previous);
+
 static constexpr int MENU_CNT = 13;
 
 static ScreenId curScreen        = SCR_HOME;
@@ -139,6 +142,7 @@ static int      shopTab          = 0; // 0=零食, 1=房间装扮
 static int      shopIdx          = 0;
 static int      statsPage        = 0; // 0=成长词盒, 1=词怪图鉴, 2=玩法与联机
 static int      codexCursor      = 0;
+static uint8_t  codexTab         = 0;
 static int      menuIdx          = 0;
 
 static PetMoodAnim petAnim       = ANIM_IDLE;
@@ -152,6 +156,14 @@ static bool        gp3Dirty       = false;
 static bool        v35Dirty       = false;
 static bool        g35Dirty       = false;
 static GrowthSaveV36 g35;
+static RewardSaveV37 r37;
+static bool r37Dirty = false;
+static wp_rewards::RoundBuff roundBuff;
+static wp_rewards::TreasureTargets treasureTargets;
+static uint16_t dailySummaryDay = 0;
+static bool boxPlaying = false;
+static uint32_t boxStartMs = 0;
+static wp_rewards::BoxResult boxResult;
 static wp_growth::ShelfStats shelf[4];
 static uint32_t roundStartGp = 0, summaryStartMs = 0, questToastUntil = 0;
 static uint16_t roundNewShiny = 0, roundNewLegendary = 0;
@@ -273,12 +285,19 @@ void spawnParticle(float x, float y, uint8_t type) {
 }
 
 void updateParticles(uint32_t now) {
-  for (int i = 0; i < 10; ++i) {
-    if (!particles[i].active) continue;
-    if (now - particles[i].bornMs >= particles[i].lifeMs) { particles[i].active = false; continue; }
-    particles[i].x += particles[i].vx;
-    particles[i].y += particles[i].vy;
+  static uint32_t previous = now;
+  const float step = min<uint32_t>(now - previous, 100) / 42.0f;
+  for (auto& particle : particles) {
+    if (!particle.active) continue;
+    if (now - particle.bornMs >= particle.lifeMs) {
+      particle.active = false;
+      continue;
+    }
+    if (static_cast<int32_t>(particle.bornMs - previous) > 0) continue;
+    particle.x += particle.vx * step;
+    particle.y += particle.vy * step;
   }
+  previous = now;
 }
 
 void drawParticles() {
@@ -291,15 +310,24 @@ void drawParticles() {
   }
 }
 
+bool beforeDeadline(uint32_t now, uint32_t deadline) {
+  return deadline && static_cast<int32_t>(deadline - now) > 0;
+}
+
+uint32_t deadlineAfter(uint32_t now, uint32_t duration) {
+  const uint32_t deadline = now + duration;
+  return deadline ? deadline : 1;
+}
+
 void setSpeech(const char* txt, uint32_t durMs = 3000) {
   strncpy(speechText, txt, sizeof(speechText) - 1);
   speechText[sizeof(speechText) - 1] = '\0';
-  speechUntil = millis() + durMs;
+  speechUntil = deadlineAfter(millis(), durMs);
 }
 
 void setPetAnim(PetMoodAnim a, uint32_t durMs) {
   petAnim = a;
-  petAnimUntil = millis() + durMs;
+  petAnimUntil = deadlineAfter(millis(), durMs);
 }
 
 void trackQuest(wp_growth::QuestId id, uint8_t amount = 1, bool useMax = false) {
@@ -312,13 +340,13 @@ void trackQuest(wp_growth::QuestId id, uint8_t amount = 1, bool useMax = false) 
   v35Dirty |= shields != gp3.v35.streakShields;
   if (result >= wp_growth::COMPLETE) {
     const uint32_t now = millis();
-    if (static_cast<int32_t>(questToastUntil - now) <= 0) {
+    if (!beforeDeadline(now, questToastUntil)) {
       perfectToast = false;
       questToastFish = 0;
     }
     perfectToast |= result == wp_growth::PERFECT;
     questToastFish += g35.fishToday - fishBefore;
-    questToastUntil = now + 1700;
+    questToastUntil = deadlineAfter(now, 1700);
     sfx.playChest();
     for (uint8_t i = 0; i < (perfectToast ? 8 : 3); ++i) spawnParticle(80, 42, 1);
   }
@@ -327,8 +355,8 @@ void trackQuest(wp_growth::QuestId id, uint8_t amount = 1, bool useMax = false) 
 void flushAllSaves(uint32_t now, bool force) {
   if (!force && saveRetryAfterMs && static_cast<int32_t>(now - saveRetryAfterMs) < 0) return;
   const bool needStorage = storage.shouldFlush(now, force);
-  if (!needStorage && !v35Dirty && !g35Dirty && !gp3Dirty) return;
-  if (!needStorage && (!saveRetryAfterMs || storage.dirtyCount)) return;
+  if (!needStorage && !v35Dirty && !g35Dirty && !gp3Dirty && !r37Dirty) return;
+  if (!force && !needStorage && (!saveRetryAfterMs || storage.dirtyCount)) return;
   const uint32_t epoch = currentEpoch(now);
   gp3Dirty |= epoch > gp3.save.lastSeenEpoch;
   gp3.recordSeen(epoch);
@@ -336,6 +364,14 @@ void flushAllSaves(uint32_t now, bool force) {
   if ((g35.flags & wp_growth::PENDING_VAULT_MIGRATION) && !wp_growth::saveGrowth(g35)) {
     saveRetryAfterMs = now + 15000;
     return;
+  }
+  // Save the reward claim bits before publishing the matching wallet and word progress.
+  if (r37Dirty) {
+    if (!wp_rewards::saveRewards(r37)) {
+      saveRetryAfterMs = now + 15000;
+      return;
+    }
+    r37Dirty = false;
   }
   if (needStorage && !storage.flush(engine, vocab.packCrc, now, force)) {
     saveRetryAfterMs = now + 15000;
@@ -350,7 +386,13 @@ void flushAllSaves(uint32_t now, bool force) {
 }
 
 void flushDirtySaves(uint32_t now) {
-  if (storage.dirtyCount > 0 || gp3Dirty || v35Dirty || g35Dirty) flushAllSaves(now, true);
+  if (storage.dirtyCount > 0 || gp3Dirty || v35Dirty || g35Dirty || r37Dirty) flushAllSaves(now, true);
+}
+
+void prepareRewardDay() {
+  if (!wp_rewards::rollDay(r37, engine.day.studyDay)) return;
+  r37Dirty = true;
+  storage.markDirty();
 }
 
 void prepareGrowthDay() {
@@ -362,6 +404,7 @@ void prepareGrowthDay() {
 
 void finishStudyDayAdvance(bool offline) {
   prepareGrowthDay();
+  prepareRewardDay();
   gp3.v35.dailyMiniFish = 0;
   gp3.v35.offlineDayAdvanced = offline;
   v35Dirty = true;
@@ -383,7 +426,7 @@ bool checkCalendarDay(uint32_t now) {
   const bool advanced = gp3.advanceCalendarDay(engine, currentEpoch(now));
   if (advanced) {
     finishStudyDayAdvance(false);
-    if (previous && gp3.v35.lastAdvanceCalDay - previous > 1 && now >= speechUntil) {
+    if (previous && gp3.v35.lastAdvanceCalDay - previous > 1 && !beforeDeadline(now, speechUntil)) {
       setSpeech("小喵想你了", 4000);
     }
     storage.markDirty();
@@ -399,6 +442,53 @@ uint8_t grantMiniFish(uint16_t amount) {
     storage.markDirty();
   }
   return granted;
+}
+
+void updateRewardUnlocks() {
+  const uint8_t oldSkin = r37.skinOwned;
+  const uint8_t oldFish = g35.fishToday;
+  const bool backfill = !(r37.flags & wp_rewards::BACKFILLED);
+  const uint8_t newBadges = wp_rewards::unlockBadges(r37, engine, g35, gp3.save.bossWins,
+                                                    gp3.v35.bestSprintScore);
+  wp_rewards::unlockSkins(r37, g35.companionDays);
+  r37.flags |= wp_rewards::BACKFILLED;
+  if (newBadges || backfill || r37.skinOwned != oldSkin) {
+    r37Dirty = true;
+    g35Dirty |= oldFish != g35.fishToday;
+    storage.markDirty();
+  }
+  if (newBadges) {
+    char message[30];
+    snprintf(message, sizeof(message), backfill ? "补发%u枚徽章!" : "获得%u枚徽章!", newBadges);
+    setSpeech(message, 4000);
+  }
+}
+
+void checkPetGift() {
+  static const char* const LINES[] = {
+    "一起晒晒太阳吧", "送你一个小拥抱", "这是小喵的心意", "小喵给你留了座",
+    "今天适合伸懒腰", "把好运分你一半", "有空一起看星星", "小喵送来好心情",
+    "来听小喵打呼噜", "愿你有个好梦", "给你一颗小星星", "小喵陪你歇一会"
+  };
+  if (r37.dailyBits & wp_rewards::GIFT_CHECKED) return;
+  const uint32_t chance = wpRng(), contents = wpRng();
+  const auto gift = wp_rewards::checkGift(r37, chance, contents);
+  r37Dirty = true;
+  storage.markDirty();
+  if (gift == wp_rewards::NO_GIFT) return;
+  uint8_t fish = 0;
+  if (gift == wp_rewards::GIFT_FISH) fish = wp_growth::grantDailyFish(engine, g35, 1 + wpRng() % 2);
+  if (gift == wp_rewards::GIFT_SHARD) fish = wp_rewards::addShard(r37, engine, g35);
+  g35Dirty |= fish != 0;
+  const char* line = LINES[wpRng() % 12];
+  char message[48];
+  if (fish) snprintf(message, sizeof(message), "%s +%u鱼", line, fish);
+  else if (gift == wp_rewards::GIFT_SHARD) snprintf(message, sizeof(message), "%s 碎片+1", line);
+  else snprintf(message, sizeof(message), "%s", line);
+  setSpeech(message, 5000);
+  setPetAnim(ANIM_HAPPY, 2500);
+  sfx.playChest();
+  if (fish || gift == wp_rewards::GIFT_SHARD) spawnParticle(80, 50, fish ? 2 : 1);
 }
 
 void petKitty(uint32_t now) {
@@ -428,7 +518,7 @@ struct QuizView {
   bool         answered = false;
   bool         wasCorrect = false;
   bool         wasDontKnow = false;
-  uint8_t      chosenSlot = 0;
+  uint8_t      chosenSlot = 0, treasureBit = 0;
   uint32_t     questionShownAt = 0;
   uint32_t     answeredAt = 0;
   uint32_t     exitRequestedAt = 0;
@@ -581,6 +671,8 @@ void prepareCurrentQuestion(uint32_t now) {
   curScreen = SCR_QUIZ;
   qv.shownHp = item->hp;
   qv.shownMaxHp = item->maxHp;
+  qv.treasureBit = engine.mode == WordPetEngine::DAILY_EXPEDITION && !item->isRequeue
+      ? treasureTargets.at(engine.itemIndex, r37.dailyBits) : 0;
   buildCrossQuestionForWord(item->wordIdx, engine.currentQuestionType(), wpRng, now);
 }
 
@@ -613,6 +705,14 @@ bool switchActivePack(uint8_t packId, uint32_t now) {
   engine.cfg = keepCfg;
   engine.cancelExpedition();
   codexCursor = 0;
+  if (curScreen == SCR_QUIZ || curScreen == SCR_NEW_INTRO || curScreen == SCR_CARD ||
+      curScreen == SCR_SUMMARY || curScreen == SCR_EVOLVE || curScreen == SCR_BOSS ||
+      curScreen == SCR_RESCUE || curScreen == SCR_TRUEFALSE || curScreen == SCR_SYLLABLE ||
+      curScreen == SCR_MULTI) {
+    boss = {};
+    curScreen = SCR_HOME;
+    dailySummaryDay = 0;
+  }
   updateActiveSlotBoxes();
   storage.markDirty();
   flushAllSaves(now, true);
@@ -711,8 +811,8 @@ void hookOnSyncTime(void*, uint32_t epoch, int16_t tzMin) {
       g35.festivalCalDay = calDay;
       g35Dirty = true;
     }
-    if (!advanced || now >= speechUntil) setSpeech(fest.title, 4500);
-  } else if (!advanced || now >= speechUntil) {
+    if (!advanced || !beforeDeadline(now, speechUntil)) setSpeech(fest.title, 4500);
+  } else if (!advanced || !beforeDeadline(now, speechUntil)) {
     setSpeech("时间已同步喵!", 2500);
   }
   flushAllSaves(now, true);
@@ -754,13 +854,19 @@ void hookStreamCsv(void*, Print& out) {
 }
 
 size_t hookExportBackup(void*, uint8_t* out, size_t capacity) {
-  return wp_backup::serializeBackup(engine, gp3.save, dayLog, vocab.packCrc, out, capacity, &gp3.v35, &g35);
+  const size_t fixed = wp_backup::backupSize(engine.vocabCount, 0, true, true);
+  if (!out || capacity < fixed) return 0;
+  uint8_t* logBlock = out + wp_backup::backupSize(engine.vocabCount, 0);
+  wp_backup::LogArchive archive;
+  if (DayLogRing::readArchive(logBlock, capacity - fixed, archive.count)) archive.bytes = logBlock;
+  return wp_backup::serializeBackup(engine, gp3.save, dayLog, vocab.packCrc, out, capacity,
+                                    &gp3.v35, &g35, &r37, archive);
 }
 
 bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
   bool hasExtension = false;
   if (!wp_backup::deserializeBackup(data, size, vocab.wordCount, vocab.packCrc,
-                                    engine, gp3.save, dayLog, &gp3.v35, &g35, &hasExtension)) {
+                                    engine, gp3.save, dayLog, &gp3.v35, &g35, &hasExtension, &r37, DayLogRing::replaceArchive)) {
     return false;
   }
   const uint32_t now = millis();
@@ -771,18 +877,11 @@ bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
   prepareGrowthDay();
   if (!hasExtension) gp3.v35.dailyMiniFish = 0;
   gp3Dirty = v35Dirty = g35Dirty = true;
+  r37Dirty |= data[3] == '3';
+  dailySummaryDay = 0;
+  boxPlaying = false;
   curScreen = SCR_HOME;
   flushAllSaves(now, true);
-  // Rewrite day log file from restored ring entries (heap-allocated temp avoids stack spikes)
-  if (LittleFS.exists("/log/days.bin")) LittleFS.remove("/log/days.bin");
-  std::unique_ptr<DayLogRing> copyLogs(new (std::nothrow) DayLogRing(dayLog));
-  if (copyLogs) {
-    dayLog = {};
-    DayLogEntry e{};
-    for (size_t i = 0; i < copyLogs->size(); ++i) {
-      if (copyLogs->get(i, e)) dayLog.appendToFile(e);
-    }
-  }
   sfx.playChest();
   setSpeech("存档已还原喵!", 3500);
   return true;
@@ -816,16 +915,22 @@ void beginRoundGrowth(bool daily) {
   summaryStage = engine.pet.stage;
   summaryStartMs = 0;
   roundNewShiny = roundNewLegendary = 0;
-  if (daily && g35.snackCombo) {
-    engine.seedCombo(g35.snackCombo);
-    g35.snackCombo = 0;
-    g35Dirty = true;
-    storage.markDirty();
+  dailySummaryDay = 0;
+  roundBuff = {};
+  treasureTargets = {};
+  if (daily) {
+    if (g35.snackCombo || (r37.flags & (wp_rewards::MILK_SHIELD_PENDING | wp_rewards::CAKE_BUFF_PENDING))) {
+      roundBuff = wp_rewards::consumeSnack(r37, g35, engine);
+      g35Dirty = r37Dirty = true;
+      storage.markDirty();
+    }
+    treasureTargets = wp_rewards::pickTargets(r37, engine, roundBuff.cake);
   }
   qv.shownCombo = engine.combo();
 }
 
 void beginDailyExpedition(uint32_t now) {
+  prepareRewardDay();
   if (engine.pet.flags & PET_FLAG_IN_BOX) {
     if (rescue.start(engine)) {
       curScreen = SCR_RESCUE;
@@ -836,6 +941,7 @@ void beginDailyExpedition(uint32_t now) {
   uint16_t n = engine.startDailyExpedition(vocab.wordCount, wpRng);
   if (n == 0) { setSpeech("今天词都学完啦!", 2500); return; }
   beginRoundGrowth(true);
+  if (r37Dirty) flushDirtySaves(now);
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
 }
@@ -849,6 +955,7 @@ void beginFreePractice(bool wrongOnly, uint32_t now) {
 }
 
 void beginBossBattle(uint32_t now) {
+  prepareRewardDay();
   if (!gp3.startBoss(engine, boss, now, wpRng, true)) {
     setSpeech("魔王暂时休战!", 2000);
     return;
@@ -898,23 +1005,25 @@ void beginSyllablePractice(uint32_t now) {
 }
 
 void beginWifiPortal() {
-  if (wifiPortal.begin(&companion)) {
+  if (vocab.releaseRamCacheForRadio() && wifiPortal.begin(&companion)) {
     curScreen = SCR_WIFI;
     sfx.playSelect();
   } else {
     sfx.playWrong();
+    vocab.reloadRamCacheAfterRadio();
     setSpeech("热点启动失败!", 2500);
   }
 }
 
 void beginMultiplayer(uint32_t now) {
-  if (multi.begin(engine.pet.stage, engine.pet.branch, gp3.save.decoEquipped, vocab.packCrc)) {
+  if (vocab.releaseRamCacheForRadio() && multi.begin(engine.pet.stage, engine.pet.branch, gp3.save.decoEquipped, vocab.packCrc)) {
     ms = {};
     strncpy(ms.notice, "搜索附近掌机中...", sizeof(ms.notice) - 1);
     curScreen = SCR_MULTI;
     multi.sendBeacon(now);
   } else {
     sfx.playWrong();
+    vocab.reloadRamCacheAfterRadio();
     setSpeech("联机启动失败!", 2500);
   }
 }
@@ -1023,9 +1132,142 @@ uint8_t growthPercent(uint32_t gp, uint8_t stage, uint8_t egg) {
   return min(gp, target) * 100 / target;
 }
 
+struct TreasureArt {
+  const char* name;
+  const char* description;
+  uint64_t pixels;
+};
+
+static constexpr TreasureArt TREASURES[] = {
+  {"河边小石", "晒过太阳的石头", 0x003C7EFFFF7E3C00ULL},
+  {"弯月鱼干", "香气会拐弯", 0x0C18306068783800ULL},
+  {"松果帽子", "松鼠也想戴", 0x183C5A7E3C241800ULL},
+  {"纸折小船", "载着午后的风", 0x0008081C2A7E3C00ULL},
+  {"蓝玻璃珠", "装下了一片天", 0x003C62C3C3FF7E00ULL},
+  {"粉色纽扣", "给云朵系上", 0x003C7E5A5A7E3C00ULL},
+  {"风中羽毛", "轻得能打盹", 0x060E1C3C58703060ULL},
+  {"袋里栗子", "闻着像秋天", 0x003C7EFFFF422400ULL},
+  {"小花书签", "记住这一页", 0x183C183C18081C1CULL},
+  {"细格手帕", "叠成小方块", 0x007E5A667E667E00ULL},
+  {"云朵杯子", "热气长出耳朵", 0x243C007C46467C38ULL},
+  {"星星发卡", "夹住一束星光", 0x18187E3C3C660003ULL},
+  {"雨滴铃铛", "摇一摇就下雨", 0x183C3C3C7E001800ULL},
+  {"枫叶邮票", "寄往秋天的信", 0x7E5A7E5A7E5A7E00ULL},
+  {"月亮怀表", "把夜晚留慢些", 0x183C007E66D27E3CULL},
+  {"会唱的贝壳", "海风躲在里面", 0x183C5AA5FF7E3C18ULL},
+};
+
+static constexpr const char* BADGE_NAMES[] = {
+  "破壳而出", "少年小喵", "大魔法师", "连击新星",
+  "连击大师", "百怪驯服", "千怪传说", "千题勇者",
+  "完美一周", "陪伴满月", "百日同行", "闪光猎人",
+  "传说收藏", "魔王克星", "快判之星", "宝物大亨"
+};
+
+static constexpr const char* SKIN_NAMES[] = {"奶油", "小橘", "蓝灰", "三花", "暹罗", "煤球", "樱花"};
+static constexpr const char* SKIN_REQUIREMENTS[] = {
+  "", "陪伴7天", "徽章4枚", "宝物8件", "徽章8枚", "D30 120鱼", "宝物集齐"
+};
+
+void drawTreasureIcon(uint8_t item, int x, int y, int scale, uint16_t color) {
+  uint64_t pixels = TREASURES[item].pixels;
+  for (int row = 7; row >= 0; --row) {
+    const uint8_t bits = pixels;
+    for (int col = 0; col < 8; ++col) {
+      if (bits & (0x80 >> col)) disp.fillRect(x + col * scale, y + row * scale, scale, scale, color);
+    }
+    pixels >>= 8;
+  }
+}
+
+void drawChestMark(int x, int y, int scale) {
+  disp.fillRoundRect(x, y, 10 * scale, 8 * scale, Col::GOLD);
+  disp.fillRect(x, y + 3 * scale, 10 * scale, scale, Col::ORANGE);
+  disp.fillRect(x + 4 * scale, y + 3 * scale, 2 * scale, 2 * scale, Col::CREAM);
+}
+
+void drawRewardCodex() {
+  const bool treasure = codexTab == 1;
+  const uint16_t owned = treasure ? r37.treasureOwned : r37.badgeBits;
+  const uint8_t item = codexCursor % 16;
+  const bool unlocked = owned & (1u << item);
+  char count[34];
+  snprintf(count, sizeof(count), "%s %d/16  %u/16", treasure ? "宝物" : "徽章",
+           __builtin_popcount(owned), item + 1);
+  disp.drawTextCentered(21, count, Col::CYAN);
+  disp.fillRoundRect(6, 37, 148, 71, Col::PANEL_CARD);
+  disp.drawTextCentered(47, treasure ? (unlocked ? TREASURES[item].name : "未知宝物")
+                                     : BADGE_NAMES[item], unlocked ? Col::GOLD : Col::WARM_GRAY);
+  if (treasure && unlocked) {
+    drawTreasureIcon(item, 72, 64, 2, item < 10 ? Col::GOLD : item < 14 ? Col::CYAN : Col::PURPLE);
+    disp.drawTextCentered(89, TREASURES[item].description, Col::CREAM);
+  } else {
+    disp.drawTextCentered(74, unlocked ? "已获得" : "未获得", Col::WARM_GRAY);
+  }
+  if (treasure) {
+    snprintf(count, sizeof(count), "碎片%u/6 星尘%u/5", r37.shards, r37.dust);
+    disp.drawTextCentered(112, count, Col::WARM_GRAY);
+  } else {
+    disp.drawTextCentered(112, "A切图鉴 上下浏览", Col::WARM_GRAY);
+  }
+}
+
+void startBox(uint32_t now) {
+  if (boxPlaying || !r37.boxesPending) return;
+  boxPlaying = true;
+  boxStartMs = now;
+  boxResult = {};
+}
+
+void advanceBox(uint32_t now) {
+  if (!boxPlaying) return;
+  const uint32_t age = now - boxStartMs;
+  if (boxResult.kind == wp_rewards::BoxResult::NONE && age >= 500) {
+    boxResult = wp_rewards::openBox(r37, engine, g35, wpRng);
+    r37Dirty = true;
+    g35Dirty |= boxResult.kind == wp_rewards::BoxResult::FISH && boxResult.amount;
+    storage.markDirty();
+    updateRewardUnlocks();
+    flushAllSaves(now, true);
+    sfx.playChest();
+  }
+  if (age >= 1200) boxPlaying = false;
+}
+
+void drawBox(uint32_t now) {
+  const uint32_t age = now - boxStartMs;
+  const bool flash = age >= 400 && age < 500;
+  disp.fillRoundRect(8, 24, 144, 77, flash ? Col::CREAM : Col::PANEL_CARD);
+  disp.roundRect(8, 24, 144, 77, Col::GOLD);
+  if (boxResult.kind == wp_rewards::BoxResult::NONE) {
+    drawChestMark(65 + (int(age / 45) % 3 - 1) * 3, 41, 3);
+    disp.drawTextCentered(77, "幸运盲盒", flash ? Col::DARK_TEXT : Col::GOLD);
+    return;
+  }
+  const char* label;
+  char line[27];
+  switch (boxResult.kind) {
+    case wp_rewards::BoxResult::DUST: snprintf(line, sizeof(line), "[星尘+%u]", boxResult.amount); label = line; break;
+    case wp_rewards::BoxResult::PITY: label = "[星尘满!保底新宝物]"; break;
+    case wp_rewards::BoxResult::FISH: snprintf(line, sizeof(line), "宝物集齐 +%u鱼", boxResult.amount); label = line; break;
+    default: label = "[新宝物!]"; break;
+  }
+  if (boxResult.kind == wp_rewards::BoxResult::FISH) {
+    drawPixelArt(disp, 70, 47, ICON_FISH, 10, 7, 2, 1);
+  } else {
+    drawTreasureIcon(boxResult.treasure, 72, 31, 2, Col::GOLD);
+    disp.drawTextCentered(55, TREASURES[boxResult.treasure].name, Col::CREAM);
+  }
+  disp.drawTextCentered(78, label, Col::GOLD);
+}
+
+int shopItemCount() {
+  return shopTab == 2 ? wp_growth::ACCESSORY_COUNT + 7 : shopTab == 0 ? 6 : 5;
+}
+
 void drawOwnPet(int x, int baseY, uint8_t stage, PetMoodAnim anim, uint32_t now) {
   drawPetWithBranch(disp, x, baseY, stage, engine.pet.branch, anim, now, 2,
-                    stage ? 0 : currentEggProgress(), g35.equipped);
+                    stage ? 0 : currentEggProgress(), g35.equipped, r37.skinEquipped);
 }
 
 const char* slotStar(uint8_t slot) {
@@ -1180,7 +1422,7 @@ void renderHome(uint32_t now) {
     drawCardboardBoxPet(disp, 80, 78, now);
   } else {
     PetMoodAnim anim = petAnim;
-    if (now >= petAnimUntil) {
+    if (!beforeDeadline(now, petAnimUntil)) {
       if (isNightMode) anim = ANIM_SLEEP;
       else if (engine.pet.hunger < 25 || engine.pet.mood < 25) anim = ANIM_SAD;
       else anim = ANIM_IDLE;
@@ -1188,7 +1430,7 @@ void renderHome(uint32_t now) {
     drawOwnPet(80, 77, engine.pet.stage, anim, now);
   }
 
-  if (friendActive && now < friendUntilMs) {
+  if (friendActive && beforeDeadline(now, friendUntilMs)) {
     drawFriendKitty(disp, 80, 76, friendStage, friendBranch, now);
   } else {
     friendActive = false;
@@ -1258,8 +1500,8 @@ void renderNewIntro(uint32_t now) {
 
 void renderQuiz(uint32_t now) {
   disp.clear(Col::PANEL_BG);
-  bool feverActive = (qv.feverUntil > now);
-  uint16_t feverDur = getBranchPerks(engine.pet.branch).feverDurationMs;
+  bool feverActive = beforeDeadline(now, qv.feverUntil);
+  uint16_t feverDur = getBranchPerks(engine.pet.branch).feverDurationMs + (roundBuff.cake ? 5000 : 0);
   int feverPct = feverActive ? static_cast<int>((qv.feverUntil - now) * 100 / feverDur)
                              : min<int>(100, qv.shownCombo * 20);
 
@@ -1284,6 +1526,7 @@ void renderQuiz(uint32_t now) {
 
   drawWordMonster(disp, 134, 14, qv.word.en, qv.word.posId, qv.shownHp, qv.shownMaxHp,
                   qv.monsterHurt, qv.monsterTamed, now, 2, wp_growth::monsterRarity(engine.words[qv.wordIdx].box));
+  if (qv.treasureBit) drawChestMark(149, 31, 1);
 
   if (qv.qType == Q_EN_TO_CN) {
     disp.drawAsciiFitCentered(2, 13, 128, 25, qv.promptText, Col::WHITE, 2);
@@ -1295,7 +1538,7 @@ void renderQuiz(uint32_t now) {
   }
 
   drawCrossAnswerCards(now);
-  juice.drawQuizBottomBar(disp, engine.pet.stage, now, feverActive, feverPct,
+  juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, feverActive, feverPct,
                           qv.exitRequested ? "再按B退出远征" : qv.statusMsg,
                           qv.exitRequested ? Col::YELLOW : qv.statusCol);
   if (!engine.pet.stage) {
@@ -1319,7 +1562,7 @@ void renderRescue(uint32_t now) {
 
   drawCrossAnswerCards(now);
   const char* tip = rescue.showHint ? "选绿框词带它回家!" : "答对3词小喵出箱!";
-  juice.drawQuizBottomBar(disp, engine.pet.stage, now, false, (rescue.step * 100) / max<uint8_t>(1, rescue.count),
+  juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, false, (rescue.step * 100) / max<uint8_t>(1, rescue.count),
                           tip, rescue.showHint ? Col::GREEN : Col::CYAN);
 }
 
@@ -1342,7 +1585,7 @@ void renderBoss(uint32_t now) {
   drawCrossAnswerCards(now);
   const char* msg = charging ? "捂Light窗/按A躲!" :
       (dodged ? (boss.weekly() ? "完美躲避! +1鱼" : "完美躲避!") : bossToast);
-  juice.drawQuizBottomBar(disp, engine.pet.stage, now, charging, charging ? chargePct : (boss.bossHp * 20),
+  juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, charging, charging ? chargePct : (boss.bossHp * 20),
                           msg, charging ? Col::YELLOW : (dodged ? Col::CYAN : Col::CREAM));
   juice.drawQuizFx(disp, now);
 }
@@ -1352,7 +1595,7 @@ void renderTrueFalse(uint32_t now) {
   if (sprint.finished) {
     disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
     disp.drawTextCentered(2, "快判冲刺结算!", Col::YELLOW);
-    drawPetWithBranch(disp, 34, 68, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2);
+    drawPetWithBranch(disp, 34, 68, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2, 0, nullptr, r37.skinEquipped);
     char l1[28], l2[28];
     snprintf(l1, sizeof(l1), "答对: %u/%u", sprint.score, sprint.total);
     snprintf(l2, sizeof(l2), "奖励鱼干: +%u", sprint.fishEarned);
@@ -1501,7 +1744,7 @@ void renderShop(uint32_t now) {
   snprintf(cBuf, sizeof(cBuf), "x%u", engine.pet.fish);
   disp.drawAsciiStr(21, 7, cBuf, Col::YELLOW, 1);
 
-  if (speechText[0] && now < speechUntil) {
+  if (speechText[0] && beforeDeadline(now, speechUntil)) {
     int tw = disp.measureUtf8(speechText);
     const int width = min(152, tw + 8);
     const int x = SCREEN_W - width - 4;
@@ -1509,8 +1752,14 @@ void renderShop(uint32_t now) {
     disp.drawText(x + 4, 6, speechText, Col::DARK_TEXT);
   }
 
-  PetMoodAnim anim = (now < petAnimUntil) ? petAnim : (isNightMode ? ANIM_SLEEP : ANIM_IDLE);
-  drawOwnPet(80, 59, engine.pet.stage, anim, now);
+  PetMoodAnim anim = (beforeDeadline(now, petAnimUntil)) ? petAnim : (isNightMode ? ANIM_SLEEP : ANIM_IDLE);
+  if (shopTab == 2 && shopIdx >= wp_growth::ACCESSORY_COUNT) {
+    const auto skin = static_cast<uint8_t>(shopIdx - wp_growth::ACCESSORY_COUNT);
+    drawPetWithBranch(disp, 80, 59, max<uint8_t>(1, engine.pet.stage), engine.pet.branch,
+                      anim, now, 2, 0, g35.equipped, skin);
+  } else {
+    drawOwnPet(80, 59, engine.pet.stage, anim, now);
+  }
   drawParticles();
 
   disp.fillRect(0, 62, SCREEN_W, 66, Col::PANEL_BG);
@@ -1524,7 +1773,7 @@ void renderShop(uint32_t now) {
   }
   disp.drawAsciiStr(131, 67, "L/R", Col::CYAN, 1);
 
-  const int count = shopTab == 2 ? wp_growth::ACCESSORY_COUNT : 5;
+  const int count = shopItemCount();
   const int startIdx = max(0, min(shopIdx - 1, count - 3));
   for (int row = 0; row < 3; ++row) {
     const int i = startIdx + row;
@@ -1536,11 +1785,20 @@ void renderShop(uint32_t now) {
     const char* name;
     char description[24];
     if (shopTab == 0) {
-      static const char* const NAMES[] = {"摸摸头", "小鱼干", "热牛奶", "豪华蛋糕", "连胜护盾"};
-      static const char* const DESCS[] = {"免费+心情", "2鱼 连击2", "5鱼 连击2", "10鱼 连击3"};
+      static const char* const NAMES[] = {"摸摸头", "小鱼干", "热牛奶", "豪华蛋糕", "连胜护盾", "3日盲盒"};
+      static const char* const DESCS[] = {"免费+心情", "2鱼 连击2", "5鱼 连击2盾", "10鱼 连击3"};
       name = NAMES[i];
       if (i == 4) snprintf(description, sizeof(description), "30鱼 %u/2", gp3.v35.streakShields);
-      else snprintf(description, sizeof(description), "%s", DESCS[i]);
+      else if (i == 5) {
+        const char* status = r37.treasureOwned == wp_rewards::ALL_TREASURES ? "已集齐" :
+            wp_rewards::shopBoxAvailable(r37, engine.day.studyDay) ? "40鱼" : "3日限购";
+        snprintf(description, sizeof(description), "%s", status);
+      } else snprintf(description, sizeof(description), "%s", DESCS[i]);
+    } else if (shopTab == 2 && i >= wp_growth::ACCESSORY_COUNT) {
+      const int skin = i - wp_growth::ACCESSORY_COUNT;
+      name = SKIN_NAMES[skin];
+      snprintf(description, sizeof(description), "%s", skin == r37.skinEquipped ? "已穿戴" :
+               (r37.skinOwned & (1u << skin)) ? "A穿戴" : SKIN_REQUIREMENTS[skin]);
     } else if (shopTab == 2) {
       const auto& item = wp_growth::ACCESSORIES[i];
       name = item.name;
@@ -1562,12 +1820,16 @@ void renderShop(uint32_t now) {
     disp.drawText(8, y + 1, name, selected ? Col::YELLOW : Col::WHITE);
     disp.drawText(152 - disp.measureUtf8(description), y + 1, description, selected ? Col::CYAN : Col::WARM_GRAY);
   }
+  if (shopTab == 0 && (shopIdx == 2 || shopIdx == 3)) {
+    disp.fillRect(0, 47, SCREEN_W, 14, Col::PANEL_BG);
+    disp.drawTextCentered(48, shopIdx == 2 ? "首错保连击和FEVER" : "FEVER+5秒 再来1宝箱怪", Col::CYAN);
+  }
 }
 
 void renderStats(uint32_t now) {
   disp.clear(Col::PANEL_BG);
   disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
-  const char* titles[] = {"每日任务", "成长与词盒", "词怪图鉴", "玩法与联机"};
+  const char* titles[] = {"每日任务", "成长与词盒", "图鉴", "玩法与联机"};
   disp.drawText(4, 2, titles[statsPage], Col::YELLOW);
   char pg[10];
   snprintf(pg, sizeof(pg), "<%d/4>", statsPage + 1);
@@ -1613,6 +1875,8 @@ void renderStats(uint32_t now) {
       disp.drawAsciiStr(bx + 2, 104, num, Col::CREAM, 1);
     }
     disp.drawTextCentered(115, "左右翻页  B返回", Col::WARM_GRAY);
+  } else if (statsPage == 2 && codexTab) {
+    drawRewardCodex();
   } else if (statsPage == 2) {
     uint16_t totalTamed = gp3.countTamedWords(engine);
     const auto& slot = shelf[vocab.activePackId];
@@ -1645,7 +1909,7 @@ void renderStats(uint32_t now) {
                rarity == 2 ? "[传说]" : rarity == 1 ? "[闪光]" : "");
       disp.drawText(14, 88, meta, Col::GREEN);
     }
-    disp.drawTextCentered(113, "上下浏览  左右翻页", Col::WARM_GRAY);
+    disp.drawTextCentered(113, "A切图鉴 上下浏览", Col::WARM_GRAY);
   } else {
     char packItem[36], newItem[24];
     snprintf(packItem, sizeof(packItem), "切词书 %u[%s]", vocab.activePackId, slotStar(vocab.activePackId));
@@ -1736,14 +2000,14 @@ void renderMulti(uint32_t now) {
     disp.drawTextCentered(2, "ESP-NOW 双机联机", Col::CYAN);
 
     if (multi.peerFound()) {
-      drawPetWithBranch(disp, 48, 66, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2);
+      drawPetWithBranch(disp, 48, 66, engine.pet.stage, engine.pet.branch, ANIM_HAPPY, now, 2, 0, nullptr, r37.skinEquipped);
       drawFriendKitty(disp, 96, 62, multi.peerStage(), multi.peerBranch(), now);
       char pbuf[24];
       snprintf(pbuf, sizeof(pbuf), "已发现掌机 #%04X", multi.peerTag());
       disp.drawTextCentered(72, pbuf, Col::GREEN);
       disp.drawTextCentered(88, "A:5题抢答  右:串门赠礼", Col::YELLOW);
     } else {
-      drawPetWithBranch(disp, 80, 66, engine.pet.stage, engine.pet.branch, ANIM_IDLE, now, 2);
+      drawPetWithBranch(disp, 80, 66, engine.pet.stage, engine.pet.branch, ANIM_IDLE, now, 2, 0, nullptr, r37.skinEquipped);
       disp.drawTextCentered(78, ms.notice, Col::CYAN);
     }
     disp.drawTextCentered(112, "按B断开联机返回", Col::WARM_GRAY);
@@ -1759,7 +2023,7 @@ void renderMulti(uint32_t now) {
     disp.hline(0, 40, SCREEN_W, Col::BORDER);
     disp.drawAsciiFitCentered(4, 13, 152, 25, qv.promptText, Col::WHITE, 2);
     drawCrossAnswerCards(now);
-    juice.drawQuizBottomBar(disp, engine.pet.stage, now, false, (ms.round + 1) * 20, qv.statusMsg, qv.statusCol);
+    juice.drawQuizBottomBar(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now, false, (ms.round + 1) * 20, qv.statusMsg, qv.statusCol);
   } else {
     disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
     disp.drawTextCentered(2, ms.myScore > ms.peerScore ? "抢答胜利!" :
@@ -1794,8 +2058,9 @@ void renderEvolve(uint32_t now) {
 void enterScreensaver(uint32_t now) {
   flushDirtySaves(now);
   curScreen = SCR_SCREENSAVER;
-  juice.drawScreensaver(disp, engine.pet.stage, now);
-  disp.show();
+  input.lockCross(now, 0);
+  juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now);
+  disp.show(now);
 }
 
 void exitScreensaver() {
@@ -1834,7 +2099,7 @@ void handleHome(uint32_t now) {
     sfx.playSelect();
     if (homeTab == 0) beginDailyExpedition(now);
     else if (homeTab == 1) { engine.startFlashcardDeck(vocab.wordCount, wpRng); cardFlipped = false; curScreen = SCR_CARD; }
-    else if (homeTab == 2) { curScreen = SCR_SHOP; shopIdx = 0; }
+    else if (homeTab == 2) { prepareRewardDay(); curScreen = SCR_SHOP; shopIdx = 0; }
     else { curScreen = SCR_STATS; statsPage = 2; trackQuest(wp_growth::CODEX); }
     return;
   }
@@ -1844,7 +2109,7 @@ void handleHome(uint32_t now) {
     return;
   }
 
-  if (now > speechUntil && now - lastBubbleMs > 5000) {
+  if (!beforeDeadline(now, speechUntil) && now - lastBubbleMs > 5000) {
     lastBubbleMs = now;
     uint16_t due = engine.countUnansweredDueWords();
     if (engine.pet.flags & PET_FLAG_IN_BOX) setSpeech("去找遗忘的单词了...", 4000);
@@ -1883,7 +2148,9 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
   const bool requeue = engine.currentItem()->isRequeue;
   const WordState before = engine.words[qv.wordIdx];
   const bool correct = (!isDontKnow) && (slot == qv.correctSlot);
-  const AnswerOutcome out = engine.submitAnswer(correct, isDontKnow);
+  const bool shielded = daily && roundBuff.shieldMistake(correct);
+  const bool wasFever = beforeDeadline(now, qv.feverUntil);
+  const AnswerOutcome out = engine.submitAnswer(correct, qv.qType, isDontKnow, shielded);
   const WordState& after = engine.words[qv.wordIdx];
   const uint8_t earnedGp = wp_growth::addPromotion(g35, before.box, after.box);
   g35Dirty |= earnedGp != 0;
@@ -1892,7 +2159,23 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
   qv.shownCombo = out.combo;
 
   BranchPerks perks = getBranchPerks(engine.pet.branch);
-  if (out.feverTriggered) qv.feverUntil = now + perks.feverDurationMs;
+  if (out.feverTriggered) {
+    qv.feverUntil = deadlineAfter(now, perks.feverDurationMs + (roundBuff.cake ? 5000 : 0));
+  }
+  const bool chestResolved = qv.treasureBit && (!correct || out.promoted) &&
+                             !(r37.dailyBits & qv.treasureBit);
+  const bool critical = daily && wp_rewards::feverPromotion(r37, wasFever, out.promoted);
+  if (chestResolved || critical) {
+    const uint8_t bonus = (chestResolved ? earnedGp : 0) + critical;
+    g35.gp += min<uint32_t>(bonus, UINT32_MAX - g35.gp);
+    r37Dirty = g35Dirty = true;
+  }
+  uint8_t treasureFish = 0;
+  if (chestResolved) {
+    treasureFish = wp_rewards::settleTreasure(r37, qv.treasureBit, out.promoted, engine, g35);
+    engine.summary.fishEarned += treasureFish;
+    qv.treasureBit = 0;
+  }
   if (out.promoted) engine.pet.exp = min<uint32_t>(UINT16_MAX, uint32_t{engine.pet.exp} + perks.promotionBonusExp);
 
   static constexpr int SLOT_CX[4] = {80, 119, 80, 40};
@@ -1907,7 +2190,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
       engine.pet.mood = min<int>(100, engine.pet.mood + 4);
     }
 
-    bool feverNow = (qv.feverUntil > now);
+    bool feverNow = beforeDeadline(now, qv.feverUntil);
     int popVal = out.fishGained > 0 ? out.fishGained : (out.expGained > 0 ? out.expGained : 1);
     juice.triggerHit(SLOT_CX[slot], SLOT_CY[slot], popVal, out.combo, feverNow, now);
 
@@ -1922,7 +2205,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     qv.statusCol = Col::GREEN;
 
   } else {
-    qv.feverUntil = 0;
+    if (!shielded) qv.feverUntil = 0;
     if (isDontKnow) {
       sfx.playDontKnow();
       snprintf(qv.statusMsg, sizeof(qv.statusMsg), "记住绿框再战!");
@@ -1935,6 +2218,22 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     }
   }
 
+  if (shielded) {
+    strcpy(qv.statusMsg, "护盾保住连击!");
+    qv.statusCol = Col::CYAN;
+  }
+  if (chestResolved) {
+    if (!correct) strcpy(qv.statusMsg, "宝箱怪逃跑了");
+    else if (r37.treasureOwned == wp_rewards::ALL_TREASURES) {
+      snprintf(qv.statusMsg, sizeof(qv.statusMsg), "GP加倍 +%u鱼", treasureFish);
+    } else {
+      strcpy(qv.statusMsg, "GP加倍 碎片+1");
+    }
+    if (correct) sfx.playChest();
+  } else if (critical) {
+    strcpy(qv.statusMsg, "FEVER GP+1");
+    qv.statusCol = Col::GOLD;
+  }
   if (daily && out.correct) {
     trackQuest(wp_growth::COMBO, out.combo, true);
     if (requeue && out.monsterDefeated) trackQuest(wp_growth::REVENGE);
@@ -1942,6 +2241,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     if (now - qv.questionShownAt <= 2000) trackQuest(wp_growth::QUICK);
   }
   if (engine.expeditionFinished && daily) {
+    dailySummaryDay = engine.day.studyDay;
     engine.summary.fishEarned += wp_growth::completeRound(engine, g35);
     g35Dirty = true;
     trackQuest(wp_growth::ROUND);
@@ -1986,7 +2286,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
     };
     dayLog.appendToFile(logE);
   }
-  flushAllSaves(now, engine.expeditionFinished);
+  flushAllSaves(now, engine.expeditionFinished || chestResolved);
 }
 
 void handleQuiz(uint32_t now) {
@@ -2055,13 +2355,13 @@ void handleRescue(uint32_t now) {
 }
 
 void handleBoss(uint32_t now) {
-  if (input.justPressed(BTN_B)) {
+  if (input.justPressed(BTN_B) && boss.phase != BossPhase::BOSS_WON) {
     sfx.playBack(); gp3.exitBoss(boss); flushDirtySaves(now); curScreen = SCR_HOME; return;
   }
 
   // Live 50ms light-sensor dodge polling during Boss charge!
   const bool manualDodge = input.justPressed(BTN_A) && gp3.triggerManualDodge(boss, now);
-  if (manualDodge || gp3.updateLightDodge(boss, sensorLight, now)) {
+  if (manualDodge || gp3.updateLightDodge(boss, sensorLight, now, lightSampleSeq)) {
     bossDodgeFxUntil = now + 1100;
     sfx.playSelect();
     storage.markDirty();
@@ -2077,7 +2377,8 @@ void handleBoss(uint32_t now) {
   }
 
   if (qv.answered) {
-    if ((now - qv.answeredAt >= 750) || input.justPressed(BTN_A)) {
+    if ((now - qv.answeredAt >= 750) || input.justPressed(BTN_A) ||
+        (boss.phase == BossPhase::BOSS_WON && input.justPressed(BTN_B))) {
       if (boss.phase == BossPhase::BOSS_WON) {
         const bool weekly = boss.chestDropped;
         const uint8_t drop = gp3.claimBossChest(boss, wpRng);
@@ -2090,6 +2391,7 @@ void handleBoss(uint32_t now) {
         storage.markDirty();
         flushDirtySaves(now);
         curScreen = SCR_HOME;
+        startBox(now);
       } else {
         buildCrossQuestionForWord(boss.currentWord(), (boss.bossHp <= 2) ? Q_FILL_BLANK : Q_EN_TO_CN, wpRng, now);
       }
@@ -2114,6 +2416,11 @@ void handleBoss(uint32_t now) {
     gp3.submitBossAnswer(engine, boss, qv.wasCorrect, now);
     gp3Dirty = true;
     storage.markDirty();
+    if (boss.chestDropped) {
+      g35Dirty |= wp_rewards::grantBox(r37, engine, g35) != 0;
+      r37Dirty = true;
+      flushAllSaves(now, true);
+    }
   }
 }
 
@@ -2201,7 +2508,7 @@ void handleShop(uint32_t now) {
     shopTab = (shopTab + (input.justPressed(BTN_LEFT) ? 2 : 1)) % 3;
     shopIdx = 0; sfx.playMove(); return;
   }
-  const int count = shopTab == 2 ? wp_growth::ACCESSORY_COUNT : 5;
+  const int count = shopItemCount();
   if (input.justPressed(BTN_UP))   { shopIdx = (shopIdx + count - 1) % count; sfx.playMove(); }
   if (input.justPressed(BTN_DOWN)) { shopIdx = (shopIdx + 1) % count; sfx.playMove(); }
 
@@ -2221,11 +2528,24 @@ void handleShop(uint32_t now) {
         engine.pet.hunger = min<int>(100, engine.pet.hunger + HUNGER[index]);
         engine.pet.mood = min<int>(100, engine.pet.mood + MOOD[index]);
         if (shopIdx == 3) engine.pet.exp = min<uint32_t>(UINT16_MAX, uint32_t{engine.pet.exp} + 25);
-        g35.snackCombo = max<uint8_t>(g35.snackCombo, shopIdx == 3 ? 3 : 2);
+        const bool buffQueued = wp_rewards::queueSnack(r37, g35, shopIdx);
+        r37Dirty |= buffQueued;
         g35Dirty = true;
         storage.markDirty();
-        sfx.playEat(); setPetAnim(ANIM_EAT, 2000); setSpeech("好吃喵!", 2200);
+        sfx.playEat(); setPetAnim(ANIM_EAT, 2000); setSpeech(buffQueued ? "好吃喵!" : "今日蛋糕增益已用", 2200);
         trackQuest(wp_growth::SNACK);
+      } else if (shopIdx == 5) {
+        if (wp_rewards::buyBox(r37, engine, g35)) {
+          r37Dirty = true;
+          storage.markDirty();
+          flushDirtySaves(now);
+          startBox(now);
+        } else {
+          sfx.playWrong();
+          setSpeech(r37.treasureOwned == wp_rewards::ALL_TREASURES ? "宝物已集齐" :
+                    wp_rewards::shopBoxAvailable(r37, engine.day.studyDay) ? "鱼干不足!" :
+                    "三日只买一盒", 2200);
+        }
       } else if (shopIdx == 4 && gp3.buyStreakShield(engine)) {
         sfx.playChest(); setSpeech("获得连胜护盾!", 2200);
         v35Dirty = true;
@@ -2234,6 +2554,15 @@ void handleShop(uint32_t now) {
         sfx.playWrong(); setSpeech("护盾已满!", 2200);
       } else {
         sfx.playWrong(); setSpeech("鱼干不足,去远征!", 2200);
+      }
+    } else if (shopTab == 2 && shopIdx >= wp_growth::ACCESSORY_COUNT) {
+      if (wp_rewards::equipSkin(r37, engine, shopIdx - wp_growth::ACCESSORY_COUNT)) {
+        r37Dirty = true;
+        storage.markDirty();
+        sfx.playSelect();
+      } else {
+        setSpeech(SKIN_REQUIREMENTS[shopIdx - wp_growth::ACCESSORY_COUNT], 2200);
+        sfx.playWrong();
       }
     } else if (shopTab == 2 || shopIdx == 4) {
       const bool changed = shopTab == 2 ? wp_growth::wearAccessory(engine, g35, shopIdx)
@@ -2271,7 +2600,12 @@ void handleStats(uint32_t now) {
   }
 
   if (statsPage == 2) {
-    const int count = max<int>(1, gp3.countTamedWords(engine));
+    if (input.justPressed(BTN_A)) {
+      codexTab = (codexTab + 1) % 3;
+      codexCursor = 0;
+      sfx.playMove();
+    }
+    const int count = codexTab ? 16 : max<int>(1, gp3.countTamedWords(engine));
     if (input.justPressed(BTN_UP))   { codexCursor = (codexCursor + count - 1) % count; sfx.playMove(); }
     if (input.justPressed(BTN_DOWN)) { codexCursor = (codexCursor + 1) % count; sfx.playMove(); }
     return;
@@ -2326,8 +2660,13 @@ void handleStats(uint32_t now) {
     gp3.save = {};
     gp3.v35 = {};
     g35 = {};
+    r37 = {};
+    r37Dirty = true;
+    dailySummaryDay = 0;
+    boxPlaying = false;
     g35.flags = wp_growth::MIGRATED;
     prepareGrowthDay();
+    prepareRewardDay();
     loadShelfEvolution(false);
     epochSyncedThisBoot = false;
     updateActiveSlotBoxes();
@@ -2376,7 +2715,6 @@ void handleSensorCal(uint32_t now) {
 void handleWifi(uint32_t now) {
   wifiPortal.loop();
   if (input.justPressed(BTN_B)) {
-    wifiPortal.stop();
     sfx.playBack();
     flushDirtySaves(now);
     curScreen = SCR_HOME;
@@ -2407,7 +2745,7 @@ void handleMulti(uint32_t now) {
       friendActive = true;
       friendStage = ev.packet.stage;
       friendBranch = ev.packet.branch;
-      friendUntilMs = now + 120000;
+      friendUntilMs = deadlineAfter(now, 120000);
       const uint8_t granted = grantMiniFish(2);
       sfx.playChest();
       snprintf(ms.notice, sizeof(ms.notice), "好友串门! +%u鱼干!", granted);
@@ -2415,7 +2753,6 @@ void handleMulti(uint32_t now) {
   }
 
   if (input.justPressed(BTN_B)) {
-    multi.stop();
     sfx.playBack();
     flushDirtySaves(now);
     curScreen = SCR_HOME;
@@ -2510,7 +2847,13 @@ void handleCard(uint32_t now) {
 
 void handleSummary(uint32_t now) {
   if (input.justPressed(BTN_A) || input.justPressed(BTN_B)) {
-    sfx.playSelect(); setPetAnim(ANIM_HAPPY, 2500); setSpeech("远征辛苦啦喵!", 3000); curScreen = SCR_HOME;
+    sfx.playSelect(); setPetAnim(ANIM_HAPPY, 2500); setSpeech("远征辛苦啦喵!", 3000);
+    if (dailySummaryDay && dailySummaryDay == engine.day.studyDay) {
+      checkPetGift();
+      flushDirtySaves(now);
+    }
+    dailySummaryDay = 0;
+    curScreen = SCR_HOME;
   }
 }
 
@@ -2519,16 +2862,6 @@ void handleEvolve(uint32_t now) {
     sfx.playSelect();
     if (evolveReturnScreen == SCR_QUIZ) prepareCurrentQuestion(now);
     else curScreen = evolveReturnScreen;
-  }
-}
-
-void handleScreensaver(uint32_t now) {
-  for (uint8_t b = 0; b < BTN_COUNT; ++b) {
-    if (input.justPressed(b)) { exitScreensaver(); return; }
-  }
-  if (juice.screensaverFrameDue(now)) {
-    juice.drawScreensaver(disp, engine.pet.stage, now);
-    disp.show();
   }
 }
 
@@ -2541,7 +2874,7 @@ void setup() {
   Serial.begin(115200);
   delay(80);
   WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
-  Serial.println("\n[WordPet v3.6] Booting Xueersi XiaoMiao ESP32...");
+  Serial.println("\n[WordPet v3.7] Booting Xueersi XiaoMiao ESP32...");
 
   input.begin(millis());
   initSensors();
@@ -2566,6 +2899,7 @@ void setup() {
   gp3.load();
   gp3.loadV35();
   wp_growth::loadGrowth(g35);
+  wp_rewards::loadRewards(r37);
   if (wp_growth::recoverVaultMigration(engine, g35)) {
     g35Dirty = true;
     storage.markDirty();
@@ -2573,6 +2907,7 @@ void setup() {
   }
   loadShelfEvolution(storage.loadedExisting());
   prepareGrowthDay();
+  prepareRewardDay();
   if (g35.flags & wp_growth::PENDING_VAULT_MIGRATION) flushAllSaves(millis(), true);
   dayLog.loadFromFile();
 
@@ -2581,18 +2916,20 @@ void setup() {
     finishStudyDayAdvance(true);
     gp3.shouldEnterBox(engine, 0);
     flushAllSaves(millis(), true);
-    if (millis() >= speechUntil) setSpeech("小喵想你了", 4000);
+    if (!beforeDeadline(millis(), speechUntil)) setSpeech("小喵想你了", 4000);
   } else {
     gp3.shouldEnterBox(engine, 0);
     flushDirtySaves(millis());
   }
+  updateRewardUnlocks();
+  flushDirtySaves(millis());
   sfx.enabled = (engine.cfg.sound != 0);
   initCompanionHooks();
 
   // Splash
   disp.clear(Col::PANEL_BG);
   drawOwnPet(80, 66, engine.pet.stage, ANIM_HAPPY, millis());
-  disp.drawTextCentered(74, "词宠 WordPet v3.6", Col::YELLOW);
+  disp.drawTextCentered(74, "词宠 WordPet v3.7", Col::YELLOW);
   disp.drawTextCentered(94, "GB2312·Boss·双机联机", Col::CYAN);
   disp.show();
   sfx.playBoot();
@@ -2601,7 +2938,7 @@ void setup() {
   while (millis() - t0 < 950) { sfx.update(); delay(10); }
   lastUptimeTickMs = millis();
 
-  Serial.printf("[WordPet v3.6] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+  Serial.printf("[WordPet v3.7] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
                 static_cast<int>(esp_reset_reason()),
                 static_cast<unsigned>(ESP.getFreeHeap()),
                 static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
@@ -2610,13 +2947,81 @@ void setup() {
   while (Serial.available()) Serial.read(); // flush any USB reset glitch bytes
 }
 
+void handleFrame(uint32_t now) {
+  const ScreenId previous = curScreen;
+  switch (curScreen) {
+    case SCR_HOME:       handleHome(now);      break;
+    case SCR_NEW_INTRO:  handleNewIntro(now);  break;
+    case SCR_QUIZ:       handleQuiz(now);      break;
+    case SCR_SUMMARY:    handleSummary(now);   break;
+    case SCR_CARD:       handleCard(now);      break;
+    case SCR_SHOP:       handleShop(now);      break;
+    case SCR_STATS:      handleStats(now);     break;
+    case SCR_EVOLVE:     handleEvolve(now);    break;
+    case SCR_RESCUE:     handleRescue(now);    break;
+    case SCR_BOSS:       handleBoss(now);      break;
+    case SCR_TRUEFALSE:  handleTrueFalse(now); break;
+    case SCR_SYLLABLE:   handleSyllable(now);  break;
+    case SCR_WIFI:       handleWifi(now);      break;
+    case SCR_MULTI:      handleMulti(now);     break;
+    case SCR_SENSOR_CAL: handleSensorCal(now); break;
+    default: break;
+  }
+  if (curScreen != previous && (previous == SCR_STATS || previous == SCR_TRUEFALSE ||
+                                previous == SCR_SYLLABLE)) flushDirtySaves(now);
+}
+
+void renderFrame(uint32_t now) {
+  switch (curScreen) {
+    case SCR_HOME:       renderHome(now);      break;
+    case SCR_NEW_INTRO:  renderNewIntro(now);  break;
+    case SCR_QUIZ:       renderQuiz(now);      break;
+    case SCR_SUMMARY:    renderSummary(now);   break;
+    case SCR_CARD:       renderCard(now);      break;
+    case SCR_SHOP:       renderShop(now);      break;
+    case SCR_STATS:      renderStats(now);     break;
+    case SCR_EVOLVE:     renderEvolve(now);    break;
+    case SCR_RESCUE:     renderRescue(now);    break;
+    case SCR_BOSS:       renderBoss(now);      break;
+    case SCR_TRUEFALSE:  renderTrueFalse(now); break;
+    case SCR_SYLLABLE:   renderSyllable(now);  break;
+    case SCR_WIFI:       renderWifi(now);      break;
+    case SCR_MULTI:      renderMulti(now);     break;
+    case SCR_SENSOR_CAL: renderSensorCal();   break;
+    default: break;
+  }
+
+  disp.setOffset(0, 0);
+  if (boxPlaying) {
+    drawBox(now);
+  } else if (beforeDeadline(now, questToastUntil)) {
+    disp.fillRoundRect(8, 1, 144, 15, Col::PANEL_CARD);
+    char toast[36];
+    const char* title = perfectToast ? "完美日!宝箱开启" : "任务完成!";
+    if (questToastFish) snprintf(toast, sizeof(toast), "%s +%u鱼", title, questToastFish);
+    else snprintf(toast, sizeof(toast), "%s", title);
+    disp.drawTextCentered(2, toast, Col::GOLD);
+    if (curScreen != SCR_HOME && curScreen != SCR_SHOP) drawParticles();
+  }
+  disp.show(now);
+}
+
+void endRadioIfExited(ScreenId previous) {
+  if (curScreen == previous) return;
+  if (previous == SCR_WIFI) wifiPortal.stop();
+  else if (previous == SCR_MULTI) multi.stop();
+  else return;
+  vocab.reloadRamCacheAfterRadio();
+}
+
 void loop() {
+  static uint32_t lastFrameMs = 0;
   uint32_t now = millis();
   input.update(now);
   sfx.update();
-
-  // Always-on zero-cost WebSerial companion listener (active even in screensaver!)
+  const ScreenId beforeSerial = curScreen;
   companion.pollSerial(Serial);
+  endRadioIfExited(beforeSerial);
   now = millis();
 
   if (now - lastUptimeTickMs >= 60000) {
@@ -2636,56 +3041,40 @@ void loop() {
   flushAllSaves(now, false);
 
   if (curScreen == SCR_SCREENSAVER) {
-    handleScreensaver(now);
-    delay(40);
+    if (input.hasLatchedInput()) {
+      exitScreensaver();
+      input.consumeFrame();
+      disp.setOffset(0, 0);
+      renderFrame(now);
+      lastFrameMs = now;
+    } else if (juice.screensaverFrameDue(now)) {
+      juice.drawScreensaver(disp, encodePetStage(engine.pet.stage, r37.skinEquipped), now);
+      disp.show(now);
+    }
+    delay(4);
     return;
   }
 
   updateSensors(now, curScreen == SCR_BOSS, curScreen == SCR_SENSOR_CAL);
-  updateParticles(now);
-  juice.update(now, disp);
+  const uint32_t elapsed = now - lastFrameMs;
+  if (elapsed >= 33 || (elapsed >= 12 && input.hasLatchedInput())) {
+    lastFrameMs = now;
+    if (!beforeDeadline(now, speechUntil)) speechUntil = 0;
+    if (!beforeDeadline(now, petAnimUntil)) petAnimUntil = 0;
+    if (!beforeDeadline(now, qv.feverUntil)) qv.feverUntil = 0;
+    if (!beforeDeadline(now, questToastUntil)) questToastUntil = 0;
+    updateParticles(now);
+    juice.update(now, disp);
 
-  switch (curScreen) {
-    case SCR_HOME:      handleHome(now);      renderHome(now);      break;
-    case SCR_NEW_INTRO: handleNewIntro(now);  renderNewIntro(now);  break;
-    case SCR_QUIZ:      handleQuiz(now);      renderQuiz(now);      break;
-    case SCR_SUMMARY:   handleSummary(now);   renderSummary(now);   break;
-    case SCR_CARD:      handleCard(now);      renderCard(now);      break;
-    case SCR_SHOP:      handleShop(now);      renderShop(now);      break;
-    case SCR_STATS:
-      handleStats(now);
-      if (curScreen == SCR_STATS) renderStats(now);
-      else flushDirtySaves(now);
-      break;
-    case SCR_EVOLVE:    handleEvolve(now);    renderEvolve(now);    break;
-    case SCR_RESCUE:    handleRescue(now);    renderRescue(now);    break;
-    case SCR_BOSS:      handleBoss(now);      renderBoss(now);      break;
-    case SCR_TRUEFALSE:
-      handleTrueFalse(now);
-      if (curScreen == SCR_TRUEFALSE) renderTrueFalse(now);
-      else flushDirtySaves(now);
-      break;
-    case SCR_SYLLABLE:
-      handleSyllable(now);
-      if (curScreen == SCR_SYLLABLE) renderSyllable(now);
-      else flushDirtySaves(now);
-      break;
-    case SCR_WIFI:      handleWifi(now);      renderWifi(now);      break;
-    case SCR_MULTI:     handleMulti(now);     renderMulti(now);     break;
-    case SCR_SENSOR_CAL: handleSensorCal(now); renderSensorCal();    break;
-    default: break;
+    const ScreenId previous = curScreen;
+    if (curScreen == SCR_HOME) startBox(now);
+    if (boxPlaying) advanceBox(now);
+    else handleFrame(now);
+    endRadioIfExited(previous);
+    if (curScreen == SCR_HOME) startBox(now);
+    updateRewardUnlocks();
+    if (curScreen != SCR_SCREENSAVER) renderFrame(now);
+    input.consumeFrame();
   }
-
-  disp.setOffset(0, 0);
-  if (questToastUntil && static_cast<int32_t>(questToastUntil - now) > 0) {
-    disp.fillRoundRect(8, 1, 144, 15, Col::PANEL_CARD);
-    char toast[36];
-    const char* title = perfectToast ? "完美日!宝箱开启" : "任务完成!";
-    if (questToastFish) snprintf(toast, sizeof(toast), "%s +%u鱼", title, questToastFish);
-    else snprintf(toast, sizeof(toast), "%s", title);
-    disp.drawTextCentered(2, toast, Col::GOLD);
-    if (curScreen != SCR_HOME && curScreen != SCR_SHOP) drawParticles();
-  }
-  disp.show();
-  delay(22);
+  delay(4);
 }

@@ -109,6 +109,26 @@ public:
   }
 
 #ifdef ARDUINO
+  static bool readArchive(uint8_t* out, std::size_t capacity, uint16_t& count) {
+    File file = LittleFS.open(PATH, "r");
+    if (!file) return false;
+    const std::size_t bytes = file.size();
+    if (!validSize(bytes) || bytes > capacity || (bytes && file.read(out, bytes) != bytes)) return false;
+    count = bytes / RECORD_BYTES;
+    return true;
+  }
+
+  static bool replaceArchive(const uint8_t* data, std::size_t bytes) {
+    if (!validSize(bytes) || (!LittleFS.exists("/log") && !LittleFS.mkdir("/log"))) return false;
+    File temp = LittleFS.open(TEMP_PATH, "w");
+    if (!temp) return false;
+    const bool written = !bytes || temp.write(data, bytes) == bytes;
+    temp.flush();
+    const bool healthy = temp.getWriteError() == 0;
+    temp.close();
+    return written && healthy && LittleFS.rename(TEMP_PATH, PATH);
+  }
+
   // Use after mounting LittleFS (e.g. through StorageV2::begin()).
   bool loadFromFile() {
     File file = LittleFS.open(PATH, "r");
@@ -360,8 +380,14 @@ public:
   }
 
   bool updateLightDodge(int lightAdc, uint32_t nowMs, int darkness) {
+    return updateLightDodge(lightAdc, nowMs, darkness, lastLightSample_ + 1);
+  }
+
+  bool updateLightDodge(int lightAdc, uint32_t nowMs, int darkness, uint32_t sampleSeq) {
     update(nowMs);
     if (!active() || lightAdc < 0) return false;
+    const bool fresh = !hasAmbient_ || sampleSeq != lastLightSample_;
+    lastLightSample_ = sampleSeq;
     const bool calibrated = darkness >= 0;
     const int sample = calibrated ? darkness : lightAdc;
     if (!hasAmbient_) {
@@ -371,7 +397,7 @@ public:
       const bool covered = calibrated ? darkness >= ambientLight + 150 :
           lightAdc < int64_t{ambientLight} * 65 / 100 || (ambientLight > 550 && lightAdc < 350);
       if (covered) return dodge(nowMs);
-    } else {
+    } else if (fresh) {
       ambientLight = static_cast<int>((int64_t{ambientLight} * 7 + sample + 4) / 8);
     }
     return false;
@@ -386,6 +412,7 @@ private:
   friend class GameplayV3;
   uint32_t phaseStartedMs_ = 0;
   uint16_t battleDay_ = 0;
+  uint32_t lastLightSample_ = 0;
   bool hasAmbient_ = false;
   bool weekly_ = false;
 
@@ -702,6 +729,10 @@ public:
 
   void exitBoss(BossBattle& battle) {
     if (battle.active()) battle.phase = BOSS_IDLE;
+  }
+
+  bool updateLightDodge(BossBattle& battle, int lightAdc, uint32_t nowMs, uint32_t sampleSeq) {
+    return battle.updateLightDodge(lightAdc, nowMs, normalizedLightDarkness(lightAdc), sampleSeq);
   }
 
   uint8_t claimBossChest(BossBattle& battle, uint32_t (*rng)()) {

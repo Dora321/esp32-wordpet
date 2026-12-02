@@ -1,5 +1,9 @@
 #pragma once
+#ifdef ARDUINO
 #include <Arduino.h>
+#else
+#include <stdint.h>
+#endif
 
 enum InputV2Button : uint8_t {
   BTN_UP = 0, BTN_RIGHT, BTN_DOWN, BTN_LEFT, BTN_A, BTN_B, BTN_COUNT
@@ -10,6 +14,8 @@ public:
   uint32_t lastAnyInputMs = 0;
 
   void begin(uint32_t nowMs = millis()) {
+    pressedLatch = 0;
+    crossLatch = false;
     lockDuration = 0;
     waitAllReleased = false;
     pendingDir = submittedDir = -1;
@@ -35,7 +41,10 @@ public:
       if (b.down != b.raw && nowMs - b.rawChangedAt >= DebounceMs) {
         b.down = b.raw;
         b.pressed = b.down;
-        if (b.pressed) b.pressedAt = b.rawChangedAt + DebounceMs;
+        if (b.pressed) {
+          b.pressedAt = b.rawChangedAt + DebounceMs;
+          pressedLatch |= 1u << id;
+        }
         lastAnyInputMs = nowMs;
       }
       if (b.down) lastAnyInputMs = nowMs;
@@ -44,7 +53,13 @@ public:
   }
 
   bool justPressed(uint8_t id) const {
-    return id < BTN_COUNT && buttons[id].pressed;
+    return id < BTN_COUNT && (pressedLatch & (1u << id));
+  }
+
+  bool hasLatchedInput() const { return pressedLatch || crossLatch; }
+  void consumeFrame() {
+    pressedLatch = 0;
+    crossLatch = false;
   }
 
   bool isDown(uint8_t id) const {
@@ -59,6 +74,7 @@ public:
     lockStartedAt = nowMs;
     lockDuration = durMs;
     waitAllReleased = crossHeld();
+    crossLatch = false;
     pendingDir = submittedDir = -1;
     wobble = false;
   }
@@ -66,6 +82,7 @@ public:
   int8_t pollCrossSubmit(uint32_t nowMs, bool& outWobble) {
     finishCrossWindow(nowMs);
     outWobble = wobble;
+    crossLatch = false;
     int8_t result = submittedDir;
     wobble = false;
     submittedDir = -1;
@@ -83,9 +100,10 @@ private:
   };
 
   Button buttons[BTN_COUNT]{};
+  uint8_t pressedLatch = 0;
   uint32_t lockStartedAt = 0, lockDuration = 0, pendingSince = 0;
   int8_t pendingDir = -1, submittedDir = -1;
-  bool waitAllReleased = false, wobble = false;
+  bool waitAllReleased = false, wobble = false, crossLatch = false;
 
   bool crossHeld() const {
     for (uint8_t id = BTN_UP; id <= BTN_LEFT; ++id) {
@@ -97,6 +115,7 @@ private:
   void finishCrossWindow(uint32_t nowMs) {
     if (pendingDir >= 0 && nowMs - pendingSince >= RockWindowMs) {
       submittedDir = pendingDir;
+      crossLatch = true;
       pendingDir = -1;
       waitAllReleased = true;
     }
@@ -140,7 +159,7 @@ private:
       if (id != pendingDir && b.pressed && b.pressedAt - pendingSince < RockWindowMs) {
         pendingDir = -1;
         waitAllReleased = true;
-        wobble = true;
+        wobble = crossLatch = true;
         return;
       }
     }

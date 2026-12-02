@@ -15,9 +15,8 @@ from gen_assets import (
     CONFUSABLE,
     NEAR_SYNONYMS,
     OUT_DIR,
-    collect_glyphs,
-    make_font_header,
 )
+from gen_gb2312_font import collect_glyphs, make_font_header
 
 
 POS_LABELS = {
@@ -28,8 +27,8 @@ POS_LABELS = {
     "POS_OTHER": "prep.",
 }
 ROW = re.compile(
-    r'\s*\{"([a-z]{3,12})", (POS_\w+), "([^"]+)", "([^"]+)", "([^"]+)", '
-    r"\{(\d+), (\d+), (\d+)\}, (\d+), \{'([a-z])', '([a-z])', '([a-z])'\}\},"
+    r'\s*\{"([a-z]{3,12})", "([^"]+)", "([^"]+)", '
+    r"\{(\d+), (\d+), (\d+)\}, (POS_\w+), (\d+), \{'([a-z])', '([a-z])', '([a-z])'\}\},"
 )
 VOCAB_START = "static const VocabWord VOCAB_LIST[VOCAB_COUNT] = {\n"
 
@@ -60,9 +59,9 @@ def parse_header(header):
     for index, line in enumerate(rows.splitlines()):
         match = ROW.fullmatch(line)
         require(match, f"Invalid VOCAB_LIST row {index}: {line!r}")
-        en, pos_id, pos, short, full, d1, d2, d3, blank, c1, c2, c3 = match.groups()
+        en, short, full, d1, d2, d3, pos_id, blank, c1, c2, c3 = match.groups()
         words.append(
-            Word(en, pos_id, pos, short, full, (int(d1), int(d2), int(d3)),
+            Word(en, pos_id, POS_LABELS[pos_id], short, full, (int(d1), int(d2), int(d3)),
                  int(blank), (c1, c2, c3))
         )
     require(len(words) == 600, f"Expected 600 initializers, got {len(words)}")
@@ -151,7 +150,7 @@ static_assert(VOCAB_COUNT == 600, "word count");
 static_assert(std::is_same<decltype(VOCAB_LIST), const VocabWord[600]>::value, "list type");
 static_assert(std::is_same<decltype(VocabWord::en), const char*>::value, "en type");
 static_assert(std::is_same<decltype(VocabWord::posId), uint8_t>::value, "posId type");
-static_assert(std::is_same<decltype(VocabWord::pos), const char*>::value, "pos type");
+
 static_assert(std::is_same<decltype(VocabWord::cnShort), const char*>::value, "cnShort type");
 static_assert(std::is_same<decltype(VocabWord::cnFull), const char*>::value, "cnFull type");
 static_assert(std::is_same<decltype(VocabWord::distractors), uint16_t[3]>::value, "distractors type");
@@ -169,7 +168,7 @@ static_assert(std::is_same<decltype(VocabWord::blankWrong), char[3]>::value, "bl
 def main():
     vocab_header = (OUT_DIR / "vocab_data.h").read_text(encoding="utf-8")
     verify_words(parse_header(vocab_header))
-    chars = collect_glyphs(vocab_header)
+    chars = collect_glyphs()
     font_header = (OUT_DIR / "cn_font12.h").read_text(encoding="utf-8")
     require(font_header == make_font_header(chars), "cn_font12.h is stale or has invalid glyphs")
     print(f"SimSun: {len(chars)} glyphs match the generated 12x12 bitmaps with zero clipping.")
