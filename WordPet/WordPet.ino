@@ -15,6 +15,7 @@
 #include "juice.h"
 #include "input_v2.h"
 #include "wordpet_engine.h"
+#include "summary_flow.h"
 #include "storage_v2.h"
 #include "gameplay_v3.h"
 #include "backup_v3.h"
@@ -161,6 +162,9 @@ static bool r37Dirty = false;
 static wp_rewards::RoundBuff roundBuff;
 static wp_rewards::TreasureTargets treasureTargets;
 static uint16_t dailySummaryDay = 0;
+static bool summaryWasDaily = true;
+static bool summaryWrongOnly = false;
+static uint8_t postBoxContinue = POST_BOX_NONE;
 static bool boxPlaying = false;
 static uint32_t boxStartMs = 0;
 static wp_rewards::BoxResult boxResult;
@@ -491,6 +495,14 @@ void checkPetGift() {
   if (fish || gift == wp_rewards::GIFT_SHARD) spawnParticle(80, 50, fish ? 2 : 1);
 }
 
+void returnHomeFromExpedition(uint32_t now) {
+  postBoxContinue = POST_BOX_NONE;
+  if (summaryGiftPending(dailySummaryDay, engine.day.studyDay)) checkPetGift();
+  flushDirtySaves(now);
+  dailySummaryDay = 0;
+  curScreen = SCR_HOME;
+}
+
 void petKitty(uint32_t now) {
   if (lastPetHeadMs && now - lastPetHeadMs < 8000) return;
   lastPetHeadMs = now ? now : 1;
@@ -656,10 +668,16 @@ void buildCrossQuestionForWord(uint16_t wordIdx, QuestionType qType, uint32_t (*
   input.lockCross(now, 250);
 }
 
+void enterSummary(uint32_t now) {
+  summaryStartMs = now;
+  curScreen = SCR_SUMMARY;
+}
+
 void prepareCurrentQuestion(uint32_t now) {
   const ExpeditionItem* item = engine.currentItem();
   if (!item) {
-    curScreen = engine.expeditionFinished ? SCR_SUMMARY : SCR_HOME;
+    if (engine.expeditionFinished) enterSummary(now);
+    else returnHomeFromExpedition(now);
     return;
   }
   if (engine.mode == WordPetEngine::DAILY_EXPEDITION && item->isNew && !item->flashcardDone) {
@@ -705,13 +723,14 @@ bool switchActivePack(uint8_t packId, uint32_t now) {
   engine.cfg = keepCfg;
   engine.cancelExpedition();
   codexCursor = 0;
+  dailySummaryDay = 0;
+  postBoxContinue = POST_BOX_NONE;
   if (curScreen == SCR_QUIZ || curScreen == SCR_NEW_INTRO || curScreen == SCR_CARD ||
       curScreen == SCR_SUMMARY || curScreen == SCR_EVOLVE || curScreen == SCR_BOSS ||
       curScreen == SCR_RESCUE || curScreen == SCR_TRUEFALSE || curScreen == SCR_SYLLABLE ||
       curScreen == SCR_MULTI) {
     boss = {};
     curScreen = SCR_HOME;
-    dailySummaryDay = 0;
   }
   updateActiveSlotBoxes();
   storage.markDirty();
@@ -879,6 +898,7 @@ bool hookRestoreBackup(void*, const uint8_t* data, size_t size) {
   gp3Dirty = v35Dirty = g35Dirty = true;
   r37Dirty |= data[3] == '3';
   dailySummaryDay = 0;
+  postBoxContinue = POST_BOX_NONE;
   boxPlaying = false;
   curScreen = SCR_HOME;
   flushAllSaves(now, true);
@@ -915,7 +935,6 @@ void beginRoundGrowth(bool daily) {
   summaryStage = engine.pet.stage;
   summaryStartMs = 0;
   roundNewShiny = roundNewLegendary = 0;
-  dailySummaryDay = 0;
   roundBuff = {};
   treasureTargets = {};
   if (daily) {
@@ -929,29 +948,66 @@ void beginRoundGrowth(bool daily) {
   qv.shownCombo = engine.combo();
 }
 
-void beginDailyExpedition(uint32_t now) {
+bool beginDailyExpedition(uint32_t now) {
   prepareRewardDay();
   if (engine.pet.flags & PET_FLAG_IN_BOX) {
     if (rescue.start(engine)) {
       curScreen = SCR_RESCUE;
       buildCrossQuestionForWord(rescue.words[rescue.step], Q_EN_TO_CN, wpRng, now);
-      return;
+      return true;
     }
   }
   uint16_t n = engine.startDailyExpedition(vocab.wordCount, wpRng);
-  if (n == 0) { setSpeech("今天词都学完啦!", 2500); return; }
+  if (n == 0) { setSpeech("今天词都学完啦!", 2500); return false; }
+  summaryWasDaily = true;
+  summaryWrongOnly = false;
   beginRoundGrowth(true);
   if (r37Dirty) flushDirtySaves(now);
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
+  return true;
 }
 
-void beginFreePractice(bool wrongOnly, uint32_t now) {
+bool beginFreePractice(bool wrongOnly, uint32_t now) {
   uint16_t n = engine.startFreePractice(vocab.wordCount, wrongOnly, wpRng);
-  if (n == 0) { setSpeech(wrongOnly ? "暂无薄弱词!" : "暂无词库!", 2500); curScreen = SCR_HOME; return; }
+  if (n == 0) {
+    setSpeech(wrongOnly ? "暂无薄弱词!" : "暂无词库!", 2500);
+    curScreen = SCR_HOME;
+    return false;
+  }
+  summaryWasDaily = false;
+  summaryWrongOnly = wrongOnly;
   beginRoundGrowth(false);
   qv.feverUntil = 0;
   prepareCurrentQuestion(now);
+  return true;
+}
+
+SummaryActionState currentSummaryActions() {
+  SummaryActionState state;
+  state.wasDaily = summaryWasDaily;
+  state.wrongOnly = summaryWrongOnly;
+  if (state.wasDaily) {
+    const uint16_t learned = engine.countWordsInBoxAtLeast(1);
+    const uint16_t limit = engine.dailyNewLimit();
+    uint16_t unseen = 0;
+    for (uint16_t i = 0; i < engine.vocabCount && unseen < limit; ++i) {
+      if (engine.words[i].box == 0 && !engine.firstAnsweredToday(i)) ++unseen;
+    }
+    state.remainingDaily = engine.countUnansweredDueWords() + unseen;
+    state.canReinforce = learned > 0;
+  } else {
+    state.canContinueFree = vocab.wordCount > 0 && (!state.wrongOnly ||
+        std::any_of(engine.words, engine.words + vocab.wordCount,
+                    [](const WordState& word) { return word.lapses > 0; }));
+  }
+  return state;
+}
+
+void startSummaryContinuation(uint8_t next, uint32_t now) {
+  const bool started = next == POST_BOX_DAILY ? beginDailyExpedition(now)
+                                              : beginFreePractice(summaryWrongOnly, now);
+  if (!started) returnHomeFromExpedition(now);
 }
 
 void beginBossBattle(uint32_t now) {
@@ -1231,7 +1287,12 @@ void advanceBox(uint32_t now) {
     flushAllSaves(now, true);
     sfx.playChest();
   }
-  if (age >= 1200) boxPlaying = false;
+  if (age < 1200) return;
+  boxPlaying = false;
+  if (postBoxContinue == POST_BOX_NONE) return;
+  const uint8_t next = takePostBoxContinue(postBoxContinue, r37.boxesPending);
+  if (next == POST_BOX_NONE) startBox(now);
+  else startSummaryContinuation(next, now);
 }
 
 void drawBox(uint32_t now) {
@@ -1678,7 +1739,6 @@ void renderSyllable(uint32_t now) {
 
 void renderSummary(uint32_t now) {
   disp.clear(Col::PANEL_BG);
-  if (!summaryStartMs) summaryStartMs = now;
   const ExpeditionSummary& summary = engine.summary;
   const uint32_t elapsed = min<uint32_t>(now - summaryStartMs, 1000);
   disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_CARD);
@@ -1703,7 +1763,19 @@ void renderSummary(uint32_t now) {
   snprintf(line, sizeof(line), summaryStage == 0 ? "破蛋 %d%%" : summaryStage == 1 ? "少年 %d%%" : "成年 %d%%", to);
   disp.drawText(8, 91, line, Col::CREAM);
   drawProgressBar(70, 93, 82, 8, from + (to - from) * static_cast<int>(elapsed) / 1000, Col::GREEN, Col::PANEL_CARD);
-  disp.drawTextCentered(113, "按A返回主页", Col::YELLOW);
+  const SummaryActionState actions = currentSummaryActions();
+  if (actions.continueKind() == CONT_NONE) {
+    disp.drawTextCentered(113, "按A/B回主页", Col::YELLOW);
+  } else {
+    formatContinueLabel(actions, line, sizeof(line));
+    const char* back = "B回主页";
+    disp.fillRoundRect(4, 110, 88, 16, Col::PANEL_SEL);
+    disp.roundRect(4, 110, 88, 16, Col::YELLOW);
+    disp.drawText(4 + (88 - disp.measureUtf8(line)) / 2, 112, line, Col::YELLOW);
+    disp.fillRoundRect(96, 110, 60, 16, Col::PANEL_CARD);
+    disp.roundRect(96, 110, 60, 16, Col::BORDER);
+    disp.drawText(96 + (60 - disp.measureUtf8(back)) / 2, 112, back, Col::CREAM);
+  }
 }
 
 void renderCard(uint32_t now) {
@@ -2126,7 +2198,7 @@ void handleHome(uint32_t now) {
 
 void handleNewIntro(uint32_t now) {
   if (input.justPressed(BTN_B)) {
-    sfx.playBack(); engine.cancelExpedition(); flushDirtySaves(now); curScreen = SCR_HOME; return;
+    sfx.playBack(); engine.cancelExpedition(); returnHomeFromExpedition(now); return;
   }
   if (input.justPressed(BTN_A)) {
     sfx.playSelect(); engine.markIntroSeen(); prepareCurrentQuestion(now);
@@ -2292,7 +2364,7 @@ void applyQuizChoice(uint8_t slot, bool isDontKnow, uint32_t now) {
 void handleQuiz(uint32_t now) {
   if (input.justPressed(BTN_B)) {
     if (qv.exitRequested && now - qv.exitRequestedAt <= 2000) {
-      sfx.playBack(); engine.cancelExpedition(); flushDirtySaves(now); curScreen = SCR_HOME; return;
+      sfx.playBack(); engine.cancelExpedition(); returnHomeFromExpedition(now); return;
     }
     qv.exitRequested = true;
     qv.exitRequestedAt = now;
@@ -2307,7 +2379,7 @@ void handleQuiz(uint32_t now) {
       if (engine.expeditionFinished) {
         sfx.playChest();
         flushDirtySaves(now);
-        curScreen = SCR_SUMMARY;
+        enterSummary(now);
       } else {
         prepareCurrentQuestion(now);
       }
@@ -2663,6 +2735,7 @@ void handleStats(uint32_t now) {
     r37 = {};
     r37Dirty = true;
     dailySummaryDay = 0;
+    postBoxContinue = POST_BOX_NONE;
     boxPlaying = false;
     g35.flags = wp_growth::MIGRATED;
     prepareGrowthDay();
@@ -2846,21 +2919,30 @@ void handleCard(uint32_t now) {
 }
 
 void handleSummary(uint32_t now) {
-  if (input.justPressed(BTN_A) || input.justPressed(BTN_B)) {
-    sfx.playSelect(); setPetAnim(ANIM_HAPPY, 2500); setSpeech("远征辛苦啦喵!", 3000);
-    if (dailySummaryDay && dailySummaryDay == engine.day.studyDay) {
-      checkPetGift();
-      flushDirtySaves(now);
+  if (!SummaryActionState{}.inputReady(now, summaryStartMs)) return;
+  const bool back = input.justPressed(BTN_B);
+  if (!back && !input.justPressed(BTN_A)) return;
+  sfx.playSelect();
+  if (!back && currentSummaryActions().continueKind() != CONT_NONE) {
+    const uint8_t next = summaryWasDaily ? POST_BOX_DAILY : POST_BOX_FREE;
+    if (r37.boxesPending) {
+      postBoxContinue = next;
+      startBox(now);
+    } else {
+      startSummaryContinuation(next, now);
     }
-    dailySummaryDay = 0;
-    curScreen = SCR_HOME;
+    return;
   }
+  setPetAnim(ANIM_HAPPY, 2500);
+  setSpeech("远征辛苦啦喵!", 3000);
+  returnHomeFromExpedition(now);
 }
 
 void handleEvolve(uint32_t now) {
   if ((now - evolveStartMs > 1200) && (input.justPressed(BTN_A) || input.justPressed(BTN_B))) {
     sfx.playSelect();
     if (evolveReturnScreen == SCR_QUIZ) prepareCurrentQuestion(now);
+    else if (evolveReturnScreen == SCR_SUMMARY) enterSummary(now);
     else curScreen = evolveReturnScreen;
   }
 }
@@ -3071,7 +3153,11 @@ void loop() {
     if (boxPlaying) advanceBox(now);
     else handleFrame(now);
     endRadioIfExited(previous);
-    if (curScreen == SCR_HOME) startBox(now);
+    if (curScreen != SCR_SUMMARY) postBoxContinue = POST_BOX_NONE;
+    if (curScreen == SCR_HOME) {
+      if (dailySummaryDay) returnHomeFromExpedition(now);
+      startBox(now);
+    }
     updateRewardUnlocks();
     if (curScreen != SCR_SCREENSAVER) renderFrame(now);
     input.consumeFrame();
