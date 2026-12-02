@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <esp_mac.h>
 #include <esp_system.h>
 #include <math.h>
 #include <memory>
@@ -25,6 +26,7 @@
 #include "wifi_portal.h"
 #include "espnow_multi.h"
 #include "csv_escape.h"
+#include "commercial_v40.h"
 
 // Double Arduino loopTask stack from 8KB to 16KB to keep LittleFS/NVS/WiFi/WebServer headroom safe.
 SET_LOOP_TASK_STACK_SIZE(16 * 1024);
@@ -154,20 +156,47 @@ enum ScreenId : uint8_t {
   SCR_WIFI,
   SCR_MULTI,
   SCR_SENSOR_CAL,
-  SCR_CHARM
+  SCR_CHARM,
+  SCR_ONBOARD,
+  SCR_PRACTICE,
+  SCR_ABOUT,
+  SCR_FACTORY_QA,
+  SCR_RESET_CONFIRM
 };
-void endRadioIfExited(ScreenId previous);
+void cleanupExitedScreen(ScreenId previous);
+void enterAbout(ScreenId returnScreen);
 
-static constexpr int MENU_CNT = 15;
+namespace CommercialCol {
+  constexpr uint16_t PAPER = rgb565(245, 239, 225);
+  constexpr uint16_t CARD = rgb565(233, 225, 209);
+  constexpr uint16_t INK = rgb565(39, 37, 31);
+  constexpr uint16_t MUTED = rgb565(99, 92, 80);
+  constexpr uint16_t ACCENT = rgb565(32, 91, 66);
+}
 
 static ScreenId curScreen        = SCR_HOME;
-static int      homeTab          = 0; // 0=远征/救援, 1=闪卡, 2=商店, 3=图鉴
+static int      homeTab          = 0; // 学习、练习、小屋、档案
 static int      shopTab          = 0; // 0=零食, 1=房间装扮
 static int      shopIdx          = 0;
-static int      statsPage        = 0; // 0=成长词盒, 1=词怪图鉴, 2=玩法与联机
+static int      statsPage        = 0; // 任务、成长与词盒、图鉴、设置
 static int      codexCursor      = 0;
 static uint8_t  codexTab         = 0;
 static int      menuIdx          = 0;
+static uint8_t  practiceIdx      = 0;
+static wp_commercial::ConfigSaveV40 c40;
+static bool c40Dirty = false;
+static bool c40SeedRequired = false;
+static uint8_t onboardStep = 0, onboardPace = 1, onboardName = 0;
+static bool onboardSaveFailed = false;
+static ScreenId aboutReturnScreen = SCR_STATS;
+static bool aboutReady = false, aboutChord = false;
+static bool aboutAPending = false, aboutBPending = false;
+static bool deviceMacValid = false;
+static uint8_t deviceMac[6]{};
+static uint8_t qaStep = 0, qaKeys = 0, qaTones = 0;
+static uint32_t qaToneAt = 0;
+static bool qaReady = false, qaBuzzerOk = false, qaBuzzerRunning = false;
+static wp_commercial::ResetConfirmation resetConfirmation;
 
 static PetMoodAnim petAnim       = ANIM_IDLE;
 static uint32_t    petAnimUntil  = 0;
@@ -222,6 +251,23 @@ static uint32_t friendUntilMs = 0;
 
 static constexpr uint32_t SCREENSAVER_IDLE_MS = 90000;
 static uint32_t lastActiveMs = 0;
+
+bool focusMode() { return (c40.flags & wp_commercial::FOCUS_MODE) != 0; }
+
+const char* petName() { return wp_commercial::PET_NAMES[c40.petNameId]; }
+
+uint8_t paceIndex(uint8_t pace) {
+  for (uint8_t i = 0; i < wp_commercial::PACE_COUNT; ++i) {
+    if (wp_commercial::NEW_PER_DAY[i] == pace) return i;
+  }
+  return 1;
+}
+
+void enterAbout(ScreenId returnScreen) {
+  aboutReturnScreen = returnScreen;
+  aboutReady = false;
+  curScreen = SCR_ABOUT;
+}
 
 uint32_t currentEpoch(uint32_t nowMs) {
   if (!epochSyncedThisBoot) return 0;
@@ -395,8 +441,16 @@ void flushAllSaves(uint32_t now, bool force) {
   if (storageReadOnly) return;
   if (!force && saveRetryAfterMs && static_cast<int32_t>(now - saveRetryAfterMs) < 0) return;
   const bool needStorage = storage.shouldFlush(now, force);
-  if (!needStorage && !v35Dirty && !g35Dirty && !gp3Dirty && !r37Dirty) return;
+  if (!needStorage && !v35Dirty && !g35Dirty && !gp3Dirty && !r37Dirty && !c40Dirty) return;
   if (!force && !needStorage && (!saveRetryAfterMs || storage.dirtyCount)) return;
+  // Identify a fresh v4 device before its first legacy-format snapshot can be written.
+  if (c40SeedRequired) {
+    if (!wp_commercial::saveConfig(c40)) {
+      saveRetryAfterMs = now + 15000;
+      return;
+    }
+    c40SeedRequired = c40Dirty = false;
+  }
   const uint32_t epoch = currentEpoch(now);
   gp3Dirty |= epoch > gp3.save.lastSeenEpoch;
   gp3.recordSeen(epoch);
@@ -422,11 +476,12 @@ void flushAllSaves(uint32_t now, bool force) {
   if (v35Dirty && gp3.flushV35()) v35Dirty = false;
   g35.flags &= ~wp_growth::PENDING_VAULT_MIGRATION;
   if (g35Dirty && wp_growth::saveGrowth(g35)) g35Dirty = false;
-  saveRetryAfterMs = (gp3Dirty || v35Dirty || g35Dirty) ? now + 15000 : 0;
+  if (c40Dirty && wp_commercial::saveConfig(c40)) c40Dirty = false;
+  saveRetryAfterMs = (gp3Dirty || v35Dirty || g35Dirty || c40Dirty) ? now + 15000 : 0;
 }
 
 bool hasDirtySaves() {
-  return storage.dirtyCount > 0 || gp3Dirty || v35Dirty || g35Dirty || r37Dirty;
+  return storage.dirtyCount > 0 || gp3Dirty || v35Dirty || g35Dirty || r37Dirty || c40Dirty;
 }
 
 void flushDirtySaves(uint32_t now) {
@@ -1167,7 +1222,9 @@ void beginRoundGrowth(bool daily, bool consumeSnackBuff) {
   qv.shownCombo = engine.combo();
 }
 
-inline bool charmsEnabled() { return true; }
+inline bool charmsEnabled() {
+  return !(c40.flags & wp_commercial::FOCUS_MODE) && engine.stat.answered > 0;
+}
 
 bool beginDailyExpedition(uint32_t now, bool consumeSnackBuff) {
   prepareRewardDay();
@@ -1685,36 +1742,32 @@ void drawCrossAnswerCards(uint32_t now) {
 
 // ---------------- Renderers ----------------
 void renderHome(uint32_t now) {
-  disp.fillRect(0, 0, SCREEN_W, 16, Col::PANEL_BG);
-  char topLeft[28];
-  snprintf(topLeft, sizeof(topLeft), "D%u %s", engine.day.studyDay, getBranchName(engine.pet.branch, engine.pet.stage));
-  if (disp.measureUtf8(topLeft) > 60) snprintf(topLeft, sizeof(topLeft), "D%u", engine.day.studyDay);
-  disp.drawText(3, 2, topLeft, Col::YELLOW);
-
-  drawPixelArt(disp, 66, 4, ICON_FISH, 10, 7, 1, engine.pet.stage);
+  using namespace CommercialCol;
+  disp.fillRect(0, 0, SCREEN_W, 16, PAPER);
+  drawPixelArt(disp, 4, 4, ICON_FISH, 10, 7, 1, engine.pet.stage);
   char coinBuf[10];
   snprintf(coinBuf, sizeof(coinBuf), "%u", engine.pet.fish);
-  disp.drawAsciiStr(78, 5, coinBuf, Col::CYAN, 1);
+  disp.drawAsciiStr(16, 5, coinBuf, INK, 1);
+  if (!sfx.enabled) disp.drawText(48, 2, "静", MUTED);
+  if (focusMode()) disp.drawText(62, 2, "专注", ACCENT);
 
   char rightBuf[20];
-  uint16_t taskColor = Col::GREEN;
   const uint16_t due = engine.countUnansweredDueWords();
-  const int newLeft = min<int>(engine.vocabCount - engine.countWordsInBoxAtLeast(1), engine.dailyNewLimit());
-  if (gp3.isBossReady(engine)) {
-    strcpy(rightBuf, "BOSS!");
-    taskColor = Col::RED;
-  } else if (due || newLeft) {
-    if (due >= 100 || newLeft >= 100) snprintf(rightBuf, sizeof(rightBuf), "D:%u", due ? due : newLeft);
-    else snprintf(rightBuf, sizeof(rightBuf), "复%u新%d", due, newLeft);
-    taskColor = Col::GOLD;
+  const uint8_t limit = engine.dailyNewLimit();
+  unsigned newLeft = 0;
+  for (uint16_t i = 0; i < engine.vocabCount && newLeft < limit; ++i) {
+    if (engine.words[i].box == 0 && !engine.firstAnsweredToday(i)) ++newLeft;
+  }
+  if (due || newLeft) {
+    snprintf(rightBuf, sizeof(rightBuf), "复%u新%u", due, newLeft);
   } else {
     strcpy(rightBuf, "今日OK");
   }
-  disp.drawText(158 - disp.measureUtf8(rightBuf), 2, rightBuf, taskColor);
+  disp.drawText(157 - disp.measureUtf8(rightBuf), 2, rightBuf, ACCENT);
 
   drawPetRoom(16, 82, now);
 
-  const char* homeMessage = storageReadOnly ? "读档异常,只读保护" : speechText;
+  const char* homeMessage = storageReadOnly ? "只读保护 上键查看" : speechText;
   if (homeMessage[0]) {
     int tw = disp.measureUtf8(homeMessage);
     int bw = min(152, tw + 10);
@@ -1746,6 +1799,10 @@ void renderHome(uint32_t now) {
   } else {
     friendActive = false;
   }
+  if (!focusMode() && gp3.isBossReady(engine)) {
+    disp.fillRoundRect(5, 38, 34, 14, ACCENT);
+    disp.drawAsciiStr(10, 42, "BOSS", PAPER, 1);
+  }
   if (g35.plaqueLevel) {
     char plaque[16];
     snprintf(plaque, sizeof(plaque), "牌%lu", (unsigned long)g35.plaqueLevel);
@@ -1766,19 +1823,13 @@ void renderHome(uint32_t now) {
 
   drawNextGoal();
 
-  disp.fillRect(0, 109, SCREEN_W, 19, Col::PANEL_CARD);
-  disp.hline(0, 109, SCREEN_W, Col::BORDER);
-  const char* t0 = (engine.pet.flags & PET_FLAG_IN_BOX) ? "救援" : "远征";
-  const char* TABS[4] = {t0, "闪卡", "商店", "图鉴"};
+  disp.fillRect(0, 109, SCREEN_W, 19, PAPER);
+  disp.hline(0, 109, SCREEN_W, CARD);
+  const char* TABS[4] = {"学习", "练习", "小屋", "档案"};
   for (int i = 0; i < 4; ++i) {
     int tx = i * 40;
-    if (i == homeTab) {
-      disp.fillRoundRect(tx + 2, 111, 36, 16, Col::PANEL_SEL);
-      disp.roundRect(tx + 2, 111, 36, 16, Col::YELLOW);
-      disp.drawText(tx + 8, 113, TABS[i], Col::YELLOW);
-    } else {
-      disp.drawText(tx + 8, 113, TABS[i], Col::CREAM);
-    }
+    if (i == homeTab) disp.fillRoundRect(tx + 2, 111, 36, 16, ACCENT);
+    disp.drawText(tx + 8, 113, TABS[i], i == homeTab ? PAPER : INK);
   }
 }
 
@@ -2238,14 +2289,187 @@ void renderShop(uint32_t now) {
   }
 }
 
+void drawCommercialHeader(const char* title) {
+  using namespace CommercialCol;
+  disp.clear(PAPER);
+  disp.fillRect(0, 0, SCREEN_W, 17, CARD);
+  disp.drawText(6, 3, title, INK);
+}
+
+void drawCommercialChoice(int x, int y, int width, const char* label, bool selected) {
+  using namespace CommercialCol;
+  disp.fillRoundRect(x, y, width, 17, selected ? ACCENT : CARD);
+  disp.drawText(x + 5, y + 2, label, selected ? PAPER : INK);
+}
+
+void renderPractice(uint32_t now) {
+  using namespace CommercialCol;
+  drawCommercialHeader("练习室");
+  if (focusMode()) disp.drawText(128, 3, "专注", ACCENT);
+  static constexpr const char* LABELS[] = {
+    "闪卡预习", "错词5词战", "自由练习", "7日魔王战", "真假快答", "音节拼图", "双机对战"
+  };
+  static_assert(sizeof(LABELS) / sizeof(LABELS[0]) == wp_commercial::PRACTICE_COUNT);
+  const int count = wp_commercial::practiceCount(focusMode());
+  const int rows = min(4, count);
+  const int first = max(0, min(practiceIdx - 1, count - rows));
+  for (int i = first; i < first + rows; ++i) {
+    drawCommercialChoice(5, 22 + (i - first) * 21, 150, LABELS[i], i == practiceIdx);
+  }
+  if (beforeDeadline(now, speechUntil) && speechText[0]) {
+    disp.drawTextCentered(113, speechText, MUTED);
+  } else {
+    disp.drawTextCentered(113, "上下选 A进 B返回", MUTED);
+  }
+}
+
+void renderOnboard(uint32_t now) {
+  using namespace CommercialCol;
+  static constexpr const char* TITLES[] = {"选择每日新词量", "认领你的词宠蛋", "开始第一词体验!"};
+  drawCommercialHeader(TITLES[onboardStep]);
+  char step[8];
+  snprintf(step, sizeof(step), "%u/3", onboardStep + 1u);
+  disp.drawText(134, 3, step, MUTED);
+  if (onboardStep == 0) {
+    static constexpr const char* LABELS[] = {"5 轻松", "10 标准", "15 进阶", "20 冲刺"};
+    for (uint8_t i = 0; i < wp_commercial::PACE_COUNT; ++i) {
+      drawCommercialChoice(9 + (i % 2) * 74, 24 + (i / 2) * 21, 68, LABELS[i], i == onboardPace);
+    }
+    const uint8_t pace = wp_commercial::NEW_PER_DAY[onboardPace];
+    const auto plan = wp_commercial::estimateBookPlan(vocab.wordCount, 0, 0, pace, pace);
+    char line[32];
+    snprintf(line, sizeof(line), "首轮约%u学习日", plan.learningDays);
+    disp.drawTextCentered(70, line, ACCENT);
+    disp.drawTextWrapped2Lines(4, 86, 152, 24, vocab.packName, MUTED);
+  } else {
+    drawOwnPet(80, 78, 0, ANIM_HAPPY, now);
+    if (onboardStep == 1) {
+      char name[32];
+      snprintf(name, sizeof(name), "<  %s  >", wp_commercial::PET_NAMES[onboardName]);
+      disp.drawTextCentered(84, name, ACCENT);
+    } else {
+      disp.drawTextCentered(81, "方向键选答案", ACCENT);
+      disp.drawTextCentered(96, "A不会  B返回", INK);
+    }
+  }
+  const char* hint = onboardStep == 2 ? "A开始  B跳过" : "A下一步  B跳过";
+  disp.drawTextCentered(113, onboardSaveFailed ? "保存失败 请重试" : hint, MUTED);
+}
+
+void renderAbout() {
+  using namespace CommercialCol;
+  drawCommercialHeader("关于与自检");
+  disp.drawAsciiStr(6, 23, "WordPet v4.0", INK, 1);
+  disp.drawText(128, 20, petName(), ACCENT);
+  char line[48];
+  if (deviceMacValid) snprintf(line, sizeof(line), "Wi-Fi MAC: %02X%02X", deviceMac[4], deviceMac[5]);
+  else strcpy(line, "Wi-Fi MAC: --");
+  disp.drawAsciiStr(6, 38, line, INK, 1);
+  const esp_reset_reason_t resetReason = esp_reset_reason();
+  const char* reason = nullptr;
+  switch (resetReason) {
+    case ESP_RST_POWERON: reason = "上电"; break;
+    case ESP_RST_SW: reason = "重启"; break;
+    case ESP_RST_EXT: reason = "外部"; break;
+    case ESP_RST_PANIC: reason = "异常"; break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: reason = "超时"; break;
+    case ESP_RST_DEEPSLEEP: reason = "唤醒"; break;
+    case ESP_RST_BROWNOUT: reason = "低压"; break;
+    default: break;
+  }
+  if (reason) snprintf(line, sizeof(line), "复位:%s", reason);
+  else snprintf(line, sizeof(line), "复位:%d", static_cast<int>(resetReason));
+  disp.drawText(98, 35, line, INK);
+  snprintf(line, sizeof(line), "堆内存:%u KB", static_cast<unsigned>(ESP.getFreeHeap() / 1024));
+  disp.drawText(6, 50, line, INK);
+  disp.drawTextWrapped2Lines(4, 60, 152, 26, vocab.packName, ACCENT);
+  if (storageReadOnly) {
+    disp.drawTextCentered(87, "只读:本次学习不写盘", Col::DARK_RED);
+    disp.drawTextCentered(101, "用电脑USB导出/修复", INK);
+  }
+  disp.drawTextCentered(114, "长按A+B自检", MUTED);
+  if (!storageReadOnly) disp.drawText(4, 114, "A校准", MUTED);
+  disp.drawText(128, 114, "B返回", MUTED);
+}
+
+void renderFactoryQa() {
+  using namespace CommercialCol;
+  drawCommercialHeader("出厂硬件自检");
+  if (qaStep == 0) {
+    static constexpr uint16_t COLORS[] = {0xF800, 0x07E0, 0x001F, 0xFFFF};
+    for (int i = 0; i < 4; ++i) disp.fillRect(i * 40, 18, 40, 89, COLORS[i]);
+    disp.drawTextCentered(113, "颜色正常按A", MUTED);
+    return;
+  }
+  if (qaStep == 1) {
+    static constexpr const char* LABELS[] = {"上", "下", "左", "右", "A", "B"};
+    static constexpr uint8_t KEYS[] = {BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_A, BTN_B};
+    static_assert(sizeof(LABELS) / sizeof(LABELS[0]) == BTN_COUNT);
+    disp.drawTextCentered(23, "逐个按下六个键", INK);
+    for (uint8_t i = 0; i < BTN_COUNT; ++i) {
+      const int x = 11 + (i % 3) * 48;
+      const int y = 41 + (i / 3) * 31;
+      const bool pressed = qaKeys & (1u << KEYS[i]);
+      disp.fillRoundRect(x, y, 42, 26, pressed ? ACCENT : CARD);
+      disp.drawText(x + (42 - disp.measureUtf8(LABELS[i])) / 2, y + 7, LABELS[i], pressed ? PAPER : INK);
+    }
+    disp.drawTextCentered(113, "长按B退出", MUTED);
+    return;
+  }
+  char line[32];
+  disp.drawText(6, 23, "屏幕/按键", INK);
+  disp.drawText(122, 23, "PASS", ACCENT);
+  disp.drawText(6, 39, "蜂鸣器三音", INK);
+  disp.drawText(122, 39, qaBuzzerRunning ? "..." : qaBuzzerOk ? "PASS" : "FAIL",
+                qaBuzzerRunning || qaBuzzerOk ? ACCENT : Col::DARK_RED);
+  snprintf(line, sizeof(line), "光敏ADC %d", sensorLight);
+  disp.drawText(6, 55, line, INK);
+  const bool lightOk = sensorLight > 0 && sensorLight < 4095;
+  disp.drawText(122, 55, lightOk ? "PASS" : "CHECK", lightOk ? ACCENT : Col::DARK_RED);
+  snprintf(line, sizeof(line), "NTC %d", sensorTempAdc);
+  const int adcWidth = disp.measureUtf8(line);
+  disp.drawText(6, 71, line, INK);
+  if (sensorTempValid) {
+    snprintf(line, sizeof(line), "%.1fC", sensorTempC);
+    disp.drawText(12 + adcWidth, 71, line, INK);
+  }
+  disp.drawText(122, 71, sensorTempValid ? "PASS" : "CHECK", sensorTempValid ? ACCENT : Col::DARK_RED);
+  if (deviceMacValid) snprintf(line, sizeof(line), "Wi-Fi MAC %02X%02X", deviceMac[4], deviceMac[5]);
+  else strcpy(line, "Wi-Fi MAC --");
+  disp.drawText(6, 87, line, INK);
+  disp.drawText(122, 87, deviceMacValid ? "PASS" : "FAIL", deviceMacValid ? ACCENT : Col::DARK_RED);
+  disp.drawTextCentered(113, "A重播 长按B退出", MUTED);
+}
+
+void renderResetConfirm(uint32_t now) {
+  using namespace CommercialCol;
+  drawCommercialHeader("清空存档");
+  disp.drawTextCentered(28, "将清空宠物/词盒/宝物", Col::DARK_RED);
+  disp.drawTextCentered(46, "已装词书文件保留", INK);
+  drawCommercialChoice(7, 68, 62, "取消", !resetConfirmation.selected());
+  drawCommercialChoice(78, 68, 75, "确认清空", resetConfirmation.selected());
+  if (resetConfirmation.selected()) {
+    const uint32_t held = min(resetConfirmation.heldMs(now), wp_commercial::CONFIRM_HOLD_MS);
+    const uint32_t percent = held * 100 / wp_commercial::CONFIRM_HOLD_MS;
+    drawProgressBar(20, 95, 120, 7, percent, Col::DARK_RED, CARD);
+  }
+  disp.drawTextCentered(113, resetConfirmation.selected() ? "长按A 1.5秒清空" : "右键选择  B返回", MUTED);
+}
+
 void renderStats(uint32_t now) {
   disp.clear(Col::PANEL_BG);
-  disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
-  const char* titles[] = {"每日任务", "成长与词盒", "图鉴", "玩法与联机"};
-  disp.drawText(4, 2, titles[statsPage], Col::YELLOW);
+  const char* titles[] = {"每日任务", "成长与词盒", "图鉴", "设置与设备"};
+  if (statsPage == 3) {
+    drawCommercialHeader(titles[3]);
+  } else {
+    disp.fillRect(0, 0, SCREEN_W, 15, Col::PANEL_CARD);
+    disp.drawText(4, 2, titles[statsPage], Col::YELLOW);
+  }
   char pg[10];
   snprintf(pg, sizeof(pg), "<%d/4>", statsPage + 1);
-  disp.drawAsciiStr(122, 4, pg, Col::CYAN, 1);
+  disp.drawAsciiStr(122, 4, pg, statsPage == 3 ? CommercialCol::MUTED : Col::CYAN, 1);
 
   if (statsPage == 0) {
     for (int i = 0; i < 3; ++i) {
@@ -2266,34 +2490,45 @@ void renderStats(uint32_t now) {
   } else if (statsPage == 1) {
     char line[44];
     snprintf(line, sizeof(line), "陪伴D%u %s", g35.companionDays, wp_growth::companionTitle(g35.companionDays));
-    disp.drawText(7, 20, line, Col::GREEN);
-    snprintf(line, sizeof(line), "GP %lu", (unsigned long)g35.gp);
-    disp.drawText(7, 36, line, Col::GOLD);
-    snprintf(line, sizeof(line), "牌%lu", (unsigned long)g35.plaqueLevel);
-    disp.drawText(153 - disp.measureUtf8(line), 36, line, Col::GOLD);
+    disp.drawText(6, 17, line, Col::GREEN);
+    snprintf(line, sizeof(line), "GP%lu", (unsigned long)g35.gp);
+    disp.drawAsciiStr(154 - static_cast<int>(strlen(line)) * 6, 20, line, Col::GOLD, 1);
     snprintf(line, sizeof(line), "0[%s] 1[%s] 2[%s] 3[%s]", slotStar(0), slotStar(1), slotStar(2), slotStar(3));
-    disp.drawText(7, 52, line, Col::CYAN);
-    disp.fillRoundRect(4, 66, 152, 32, Col::PANEL_CARD);
-    disp.roundRect(4, 66, 152, 32, Col::BORDER);
+    disp.drawText(6, 31, line, Col::CYAN);
+    snprintf(line, sizeof(line), "牌%lu", (unsigned long)g35.plaqueLevel);
+    disp.drawText(154 - disp.measureUtf8(line), 31, line, Col::GOLD);
+    const uint16_t seen = engine.countWordsInBoxAtLeast(1);
+    const auto plan = wp_commercial::estimateBookPlan(engine.vocabCount, seen, engine.countUnansweredDueWords(),
+                                                     engine.dailyNewLimit(), engine.cfg.newPerDay);
+    if (!plan.unseen) strcpy(line, "首轮已完成!");
+    else if (plan.pausedForReview) {
+      snprintf(line, sizeof(line), "首轮%u/%u %s", seen, engine.vocabCount,
+               plan.due ? "先清复习" : "新词已满");
+    } else {
+      snprintf(line, sizeof(line), "首轮%u/%u 约%u天", seen, engine.vocabCount, plan.learningDays);
+    }
+    disp.drawText(6, 45, line, Col::CREAM);
+    disp.fillRoundRect(4, 59, 152, 28, Col::PANEL_CARD);
+    disp.roundRect(4, 59, 152, 28, Col::BORDER);
     uint16_t bCnt[8]{};
     for (uint16_t i = 0; i < vocab.wordCount; ++i) bCnt[engine.words[i].box & 7]++;
     for (int b = 0; b < 8; ++b) {
       int bx = 11 + b * 18;
-      int barH = min<int>(18, (bCnt[b] * 18 + 29) / max<int>(1, (b == 0 ? 300 : 80)));
+      int barH = min<int>(14, (bCnt[b] * 14 + 29) / (b == 0 ? 300 : 80));
       if (bCnt[b] > 0 && barH < 2) barH = 2;
       uint16_t col = (b == 0) ? Col::WARM_GRAY : (b <= 2 ? Col::ORANGE : (b <= 4 ? Col::CYAN : Col::GREEN));
-      disp.fillRect(bx, 87 - barH, 10, barH, col);
+      disp.fillRect(bx, 76 - barH, 10, barH, col);
       char num[4]; snprintf(num, sizeof(num), "%d", b);
-      disp.drawAsciiStr(bx + 2, 89, num, Col::CREAM, 1);
+      disp.drawAsciiStr(bx + 2, 78, num, Col::CREAM, 1);
     }
     const auto island = IslandProgress::calculate(shelf[vocab.activePackId].box2, engine.vocabCount);
     snprintf(line, sizeof(line), "%02u%s %u/50", island.islandNo, island.name, island.progressInIsland);
-    disp.fillRect(11, 103, 3, 3, Col::GREEN);
-    disp.fillRect(8, 106, 9, 2, Col::GREEN);
-    disp.hline(9, 108, 7, Col::GOLD);
-    disp.hline(7, 110, 11, Col::CYAN);
-    disp.drawText(22, 101, line, Col::CYAN);
-    drawProgressBar(7, 116, 146, 7, island.progressInIsland * 2, Col::CYAN, Col::PANEL_CARD);
+    disp.fillRect(11, 93, 3, 3, Col::GREEN);
+    disp.fillRect(8, 96, 9, 2, Col::GREEN);
+    disp.hline(9, 98, 7, Col::GOLD);
+    disp.hline(7, 100, 11, Col::CYAN);
+    disp.drawText(22, 91, line, Col::CYAN);
+    drawProgressBar(7, 106, 146, 8, island.progressInIsland * 2, Col::CYAN, Col::PANEL_CARD);
   } else if (statsPage == 2 && codexTab) {
     drawRewardCodex();
   } else if (statsPage == 2) {
@@ -2331,46 +2566,28 @@ void renderStats(uint32_t now) {
     }
     disp.drawTextCentered(113, "A切图鉴 上下浏览", Col::WARM_GRAY);
   } else {
+    using namespace wp_commercial;
     char packItem[36], newItem[24];
-    snprintf(packItem, sizeof(packItem), "切词书 %u[%s]", vocab.activePackId, slotStar(vocab.activePackId));
+    snprintf(packItem, sizeof(packItem), "切换词书 %u[%s]", vocab.activePackId, slotStar(vocab.activePackId));
     snprintf(newItem, sizeof(newItem), "每日新词:%u", engine.cfg.newPerDay);
-    const char* items[MENU_CNT] = {
-      engine.cfg.sound ? "游戏音效: 开" : "游戏音效: 关",
+    const char* items[SETTINGS_COUNT] = {
+      engine.cfg.sound ? "声音:开" : "声音:静音",
       packItem,
-      gp3.isBossReady(engine) ? "挑战7日魔王[周奖]" : "挑战魔王(练手)",
-      "60秒快判冲刺",
-      "音节拼词练习",
-      "Wi-Fi家长模式",
-      "双机联机(ESP-NOW)",
-      "自由练习(全词库)",
-      "错词5词战",
-      "桌面词卡时钟",
       newItem,
-      "传感器自检校准",
+      focusMode() ? "模式:专注" : "模式:萌宠",
+      "连接伴侣",
+      "桌面词卡时钟",
       r37.flags & wp_rewards::LIGHT_TOUCH_OFF ? "光敏抚摸:关" : "光敏抚摸:开",
-      r37.flags & wp_rewards::RECALL_MODE_ON ? "先回想:开" : "先回想:关",
-      "长按A清空存档"
+      r37.flags & wp_rewards::RECALL_MODE_ON ? "高盒先回想:开" : "高盒先回想:关",
+      "关于与自检",
+      "清空存档..."
     };
-    int startIdx = max(0, min(menuIdx - 1, MENU_CNT - 4));
+    const int startIdx = max(0, min(menuIdx - 1, SETTINGS_COUNT - 4));
     for (int r = 0; r < 4; ++r) {
-      int i = startIdx + r;
-      int ry = 20 + r * 22;
-      bool sel = (i == menuIdx);
-      disp.fillRoundRect(4, ry, 152, 18, sel ? Col::PANEL_SEL : Col::PANEL_CARD);
-      disp.roundRect(4, ry, 152, 18, sel ? Col::YELLOW : Col::BORDER);
-      uint16_t fg = (i == MENU_CNT - 1 && sel) ? Col::RED : (sel ? Col::YELLOW : Col::CREAM);
-      disp.drawText(10, ry + 3, items[i], fg);
-      if (i == 1 && sel) {
-        char stars[28];
-        snprintf(stars, sizeof(stars), "%s %s %s %s", slotStar(0), slotStar(1), slotStar(2), slotStar(3));
-        disp.drawText(149 - disp.measureUtf8(stars), ry + 3, stars, Col::CYAN);
-      }
-      if (i == MENU_CNT - 1 && sel && input.isDown(BTN_A)) {
-        int pct = min<int>(100, static_cast<int>((input.heldMs(BTN_A, now) * 100) / 1500));
-        drawProgressBar(98, ry + 5, 52, 8, pct, Col::RED, Col::PANEL_BG);
-      }
+      const int i = startIdx + r;
+      drawCommercialChoice(5, 22 + r * 21, 150, items[i], i == menuIdx);
     }
-    disp.drawTextCentered(113, "上下选 A进 左右翻", Col::WARM_GRAY);
+    disp.drawTextCentered(113, "上下选 A进 左右翻", CommercialCol::MUTED);
   }
 }
 
@@ -2587,6 +2804,10 @@ void handleHome(uint32_t now) {
   }
   if (input.justPressed(BTN_UP)) {
     sfx.playSelect();
+    if (storageReadOnly) {
+      enterAbout(SCR_HOME);
+      return;
+    }
     statsPage = 0;
     curScreen = SCR_STATS;
     return;
@@ -2595,9 +2816,9 @@ void handleHome(uint32_t now) {
   if (input.justPressed(BTN_A)) {
     sfx.playSelect();
     if (homeTab == 0) beginDailyExpedition(now, true);
-    else if (homeTab == 1) { engine.startFlashcardDeck(vocab.wordCount, wpRng); cardFlipped = false; curScreen = SCR_CARD; }
+    else if (homeTab == 1) { practiceIdx = 0; speechUntil = 0; curScreen = SCR_PRACTICE; }
     else if (homeTab == 2) { prepareRewardDay(); curScreen = SCR_SHOP; shopIdx = 0; }
-    else { curScreen = SCR_STATS; statsPage = 2; trackQuest(wp_growth::CODEX); }
+    else { curScreen = SCR_STATS; statsPage = 1; }
     return;
   }
 
@@ -2610,7 +2831,7 @@ void handleHome(uint32_t now) {
     lastBubbleMs = now;
     uint16_t due = engine.countUnansweredDueWords();
     if (engine.pet.flags & PET_FLAG_IN_BOX) setSpeech("去找遗忘的单词了...", 4000);
-    else if (gp3.isBossReady(engine)) setSpeech("7日魔王来啦!快去打!", 4000);
+    else if (!focusMode() && gp3.isBossReady(engine)) setSpeech("7日魔王来啦!快去打!", 4000);
     else if (engine.pet.hunger < 30) setSpeech("肚子饿了,快去远征!", 4000);
     else if (due > 0) { char b[40]; snprintf(b, sizeof(b), "有%u个词待复习!", due); setSpeech(b, 4000); }
     else if (isNightMode) setSpeech("天黑啦,晚安喵~", 4000);
@@ -3137,7 +3358,225 @@ void handleShop(uint32_t now) {
   }
 }
 
+void handleOnboard(uint32_t now) {
+  using namespace wp_commercial;
+  const bool skip = input.justPressed(BTN_B);
+  const bool accept = input.justPressed(BTN_A);
+  if (skip || (onboardStep == 2 && accept)) {
+    if (!skip) {
+      engine.cfg.newPerDay = NEW_PER_DAY[onboardPace];
+      c40.petNameId = onboardName;
+      storage.markDirty();
+    }
+    c40.flags |= FTUE_DONE;
+    c40Dirty = true;
+    flushAllSaves(now, true);
+    onboardSaveFailed = c40Dirty;
+    if (onboardSaveFailed) { sfx.playWrong(); return; }
+    sfx.playSelect();
+    lastActiveMs = now;
+    curScreen = SCR_HOME;
+    if (!skip) beginDailyExpedition(now, true);
+    return;
+  }
+  if (accept) {
+    ++onboardStep;
+    sfx.playSelect();
+    return;
+  }
+  if (onboardStep == 2) return;
+  const bool previous = input.justPressed(BTN_LEFT) || (onboardStep == 0 && input.justPressed(BTN_UP));
+  const bool next = input.justPressed(BTN_RIGHT) || (onboardStep == 0 && input.justPressed(BTN_DOWN));
+  if (previous == next) return;
+  const uint8_t count = onboardStep == 0 ? PACE_COUNT : PET_NAME_COUNT;
+  uint8_t& selected = onboardStep == 0 ? onboardPace : onboardName;
+  selected = (selected + (previous ? count - 1 : 1)) % count;
+  sfx.playMove();
+}
+
+void handlePractice(uint32_t now) {
+  using namespace wp_commercial;
+  if (input.justPressed(BTN_B)) { sfx.playBack(); curScreen = SCR_HOME; return; }
+  const bool focus = focusMode();
+  const uint8_t count = practiceCount(focus);
+  if (input.justPressed(BTN_UP)) { practiceIdx = (practiceIdx + count - 1) % count; sfx.playMove(); }
+  if (input.justPressed(BTN_DOWN)) { practiceIdx = (practiceIdx + 1) % count; sfx.playMove(); }
+  if (!input.justPressed(BTN_A)) return;
+  sfx.playSelect();
+  switch (practiceItem(practiceIdx, focus)) {
+    case FLASHCARDS:
+      engine.startFlashcardDeck(vocab.wordCount, wpRng);
+      cardFlipped = false;
+      curScreen = SCR_CARD;
+      break;
+    case WEAK_FIVE:
+    case FREE_PRACTICE:
+      if (!beginFreePractice(practiceIdx == WEAK_FIVE, now)) curScreen = SCR_PRACTICE;
+      break;
+    case WEEKLY_BOSS: beginBossBattle(now); break;
+    case TRUE_FALSE: beginTrueFalseSprint(now); break;
+    case SYLLABLES: beginSyllablePractice(now); break;
+    case MULTIPLAYER: beginMultiplayer(now); break;
+    case PRACTICE_COUNT: break;
+  }
+}
+
+void handleAbout(uint32_t now) {
+  const bool a = input.isDown(BTN_A);
+  const bool b = input.isDown(BTN_B);
+  if (!aboutReady) {
+    if (!a && !b) {
+      aboutReady = true;
+      aboutChord = aboutAPending = aboutBPending = false;
+    }
+    return;
+  }
+  if (a && b) {
+    aboutChord = true;
+    if (min(input.heldMs(BTN_A, now), input.heldMs(BTN_B, now)) >= wp_commercial::CONFIRM_HOLD_MS) {
+      qaReady = false;
+      qaStep = qaKeys = 0;
+      sfx.stop();
+      curScreen = SCR_FACTORY_QA;
+    }
+    return;
+  }
+  if (aboutChord) {
+    if (!a && !b) aboutChord = aboutAPending = aboutBPending = false;
+    return;
+  }
+  aboutAPending |= input.justPressed(BTN_A);
+  aboutBPending |= input.justPressed(BTN_B);
+  if (aboutBPending && !b) {
+    sfx.playBack();
+    curScreen = aboutReturnScreen;
+  } else if (aboutAPending && !a) {
+    aboutAPending = false;
+    if (storageReadOnly) return;
+    sfx.playSelect();
+    lightCalStep = 0;
+    curScreen = SCR_SENSOR_CAL;
+    updateSensors(now, true, true);
+  }
+}
+
+static constexpr uint16_t QA_TONES[] = {523, 659, 784};
+
+void startQaBuzzer(uint32_t now) {
+  qaTones = 0;
+  qaToneAt = now;
+  qaBuzzerOk = ledcWriteTone(PIN_SPEAKER, QA_TONES[0]) > 0;
+  qaBuzzerRunning = true;
+}
+
+void handleFactoryQa(uint32_t now) {
+  if (!qaReady) {
+    qaReady = !input.isDown(BTN_A) && !input.isDown(BTN_B);
+    return;
+  }
+  if (input.heldMs(BTN_B, now) >= wp_commercial::CONFIRM_HOLD_MS) {
+    enterAbout(aboutReturnScreen);
+    return;
+  }
+  if (qaStep == 0) {
+    if (input.justPressed(BTN_A)) qaStep = 1;
+  } else if (qaStep == 1) {
+    for (uint8_t key = 0; key < BTN_COUNT; ++key) {
+      if (input.justPressed(key)) qaKeys |= 1u << key;
+    }
+    if (qaKeys == (1u << BTN_COUNT) - 1) {
+      qaStep = 2;
+      startQaBuzzer(now);
+    }
+  } else if (input.justPressed(BTN_A)) {
+    startQaBuzzer(now);
+  } else if (qaBuzzerRunning && now - qaToneAt >= 220u) {
+    qaToneAt = now;
+    if (++qaTones < sizeof(QA_TONES) / sizeof(QA_TONES[0])) {
+      qaBuzzerOk &= ledcWriteTone(PIN_SPEAKER, QA_TONES[qaTones]) > 0;
+    } else {
+      sfx.stop();
+      qaBuzzerRunning = false;
+    }
+  }
+}
+
+// The marker outlives a power loss, so an interrupted reset can finish before loading progress.
+static constexpr const char* RESET_MARKER = "/state/reset40";
+
+bool removeSavedFile(const char* path) {
+  return !LittleFS.exists(path) || LittleFS.remove(path);
+}
+
+bool eraseSaveKeys(const char* ns, const char* const* keys, size_t count) {
+  nvs_handle_t handle;
+  const esp_err_t open = nvs_open(ns, NVS_READONLY, &handle);
+  if (open == ESP_ERR_NVS_NOT_FOUND) return true;
+  if (open != ESP_OK) return false;
+  nvs_close(handle);
+  if (nvs_open(ns, NVS_READWRITE, &handle) != ESP_OK) return false;
+  bool ok = true;
+  for (size_t i = 0; i < count && ok; ++i) {
+    const esp_err_t result = nvs_erase_key(handle, keys[i]);
+    ok = result == ESP_OK || result == ESP_ERR_NVS_NOT_FOUND;
+  }
+  if (ok) ok = nvs_commit(handle) == ESP_OK;
+  nvs_close(handle);
+  return ok;
+}
+
+bool completeSaveReset() {
+  static constexpr const char* CURRENT[] = {
+    "schema", "state0", "state1", "pet", "day", "stat", "cfg", "v3", "v35", "g35", "r37", "c40"
+  };
+  static constexpr const char* LEGACY[] = {
+    "lv", "mast", "wrg", "exp", "hun", "moo", "coin", "ok", "cmb", "snd"
+  };
+  // Clear every numbered save path, including slots from a larger installed shelf.
+  for (unsigned slot = 0; slot < 10; ++slot) {
+    for (const char* ext : {"bin", "bak", "tmp"}) {
+      char path[20];
+      snprintf(path, sizeof(path), "/state/p%u.%s", slot, ext);
+      if (!removeSavedFile(path)) return false;
+    }
+  }
+  return removeSavedFile("/state/restore.tmp") &&
+         removeSavedFile("/log/days.bin") && removeSavedFile("/log/days.tmp") &&
+         eraseSaveKeys("wordpet", LEGACY, sizeof(LEGACY) / sizeof(LEGACY[0])) &&
+         eraseSaveKeys("wp2", CURRENT, sizeof(CURRENT) / sizeof(CURRENT[0])) &&
+         LittleFS.remove(RESET_MARKER);
+}
+
+void handleResetConfirm(uint32_t now) {
+  using namespace wp_commercial;
+  if (input.justPressed(BTN_B)) {
+    sfx.playBack();
+    curScreen = SCR_STATS;
+    return;
+  }
+  if (input.justPressed(BTN_LEFT) || input.justPressed(BTN_RIGHT)) {
+    resetConfirmation.select(!input.justPressed(BTN_LEFT));
+    sfx.playMove();
+    return;
+  }
+  if (storageReadOnly || !resetConfirmation.update(input.isDown(BTN_A), input.justPressed(BTN_A), now)) return;
+
+  if (!LittleFS.exists("/state") && !LittleFS.mkdir("/state")) { sfx.playWrong(); return; }
+  File pending = LittleFS.open(RESET_MARKER, "w");
+  if (!pending) { sfx.playWrong(); return; }
+  pending.close();
+  if (completeSaveReset()) {
+    sfx.stop();
+    ESP.restart();
+    return;
+  }
+  storageReadOnly = true;
+  Serial.println("[WordPet] WARN: pending save reset will resume on reboot");
+  enterAbout(SCR_STATS);
+}
+
 void handleStats(uint32_t now) {
+  using namespace wp_commercial;
   if (input.justPressed(BTN_B)) { sfx.playBack(); curScreen = SCR_HOME; return; }
   if (input.justPressed(BTN_LEFT) || input.justPressed(BTN_RIGHT)) {
     statsPage = (statsPage + (input.justPressed(BTN_LEFT) ? 3 : 1)) % 4;
@@ -3159,17 +3598,20 @@ void handleStats(uint32_t now) {
   }
   if (statsPage != 3) return;
 
-  if (input.justPressed(BTN_UP))   { menuIdx = (menuIdx + MENU_CNT - 1) % MENU_CNT; sfx.playMove(); }
-  if (input.justPressed(BTN_DOWN)) { menuIdx = (menuIdx + 1) % MENU_CNT; sfx.playMove(); }
-
-  if (input.justPressed(BTN_A)) {
-    if (menuIdx == 0) {
+  if (input.justPressed(BTN_UP))   { menuIdx = (menuIdx + SETTINGS_COUNT - 1) % SETTINGS_COUNT; sfx.playMove(); }
+  if (input.justPressed(BTN_DOWN)) { menuIdx = (menuIdx + 1) % SETTINGS_COUNT; sfx.playMove(); }
+  if (!input.justPressed(BTN_A)) return;
+  if (storageReadOnly && menuIdx == RESET) menuIdx = ABOUT;
+  switch (menuIdx) {
+    case SOUND:
       engine.cfg.sound = engine.cfg.sound ? 0 : 1;
       sfx.enabled = (engine.cfg.sound != 0);
       if (sfx.enabled) sfx.playSelect();
+      else sfx.stop();
       storage.markDirty();
       flushDirtySaves(now);
-    } else if (menuIdx == 1) {
+      break;
+    case SWITCH_BOOK:
       if (cycleInstalledPack(now)) {
         sfx.playChest();
         char msg[40];
@@ -3178,70 +3620,49 @@ void handleStats(uint32_t now) {
       } else {
         sfx.playWobble();
       }
-    } else {
+      break;
+    case NEW_WORDS:
+      engine.cfg.newPerDay = NEW_PER_DAY[(paceIndex(engine.cfg.newPerDay) + 1) % PACE_COUNT];
+      storage.markDirty();
+      flushDirtySaves(now);
       sfx.playSelect();
-      if (menuIdx == 2) beginBossBattle(now);
-      else if (menuIdx == 3) beginTrueFalseSprint(now);
-      else if (menuIdx == 4) beginSyllablePractice(now);
-      else if (menuIdx == 5) beginWifiPortal();
-      else if (menuIdx == 6) beginMultiplayer(now);
-      else if (menuIdx == 7) beginFreePractice(false, now);
-      else if (menuIdx == 8) beginFreePractice(true, now);
-      else if (menuIdx == 9) enterScreensaver(now);
-      else if (menuIdx == 10) {
-        const uint8_t old = engine.cfg.newPerDay;
-        engine.cfg.newPerDay = old == 5 || old == 10 || old == 15 ? old + 5 : 5;
-        storage.markDirty();
-        flushDirtySaves(now);
-      } else if (menuIdx == 11) {
-        lightCalStep = 0;
-        curScreen = SCR_SENSOR_CAL;
-        updateSensors(now, true, true);
-      } else if (menuIdx == 12 || menuIdx == 13) {
-        r37.flags ^= menuIdx == 12 ? wp_rewards::LIGHT_TOUCH_OFF : wp_rewards::RECALL_MODE_ON;
-        r37Dirty = true;
-        storage.markDirty();
-        flushDirtySaves(now);
-      }
-    }
-  }
-
-  if (menuIdx == MENU_CNT - 1 && input.isDown(BTN_A) && input.heldMs(BTN_A, now) >= 1500) {
-    if (storageReadOnly) {
-      curScreen = SCR_HOME;
-      return;
-    }
-    engine.reset(vocab.wordCount);
-    engine.cfg.activePack = vocab.activePackId;
-    gp3.save = {};
-    gp3.v35 = {};
-    g35 = {};
-    r37 = {};
-    r37Dirty = true;
-    dailySummaryDay = 0;
-    postBoxContinue = POST_BOX_NONE;
-    boxPlaying = false;
-    g35.flags = wp_growth::MIGRATED;
-    prepareGrowthDay();
-    prepareRewardDay();
-    loadShelfEvolution(false);
-    epochSyncedThisBoot = false;
-    lightNight.reset();
-    updateActiveSlotBoxes();
-    gp3Dirty = true;
-    storage.markDirty();
-    sfx.enabled = true;
-    flushAllSaves(now, true);
-    sfx.playBack();
-    if (!hasDirtySaves()) setSpeech("已重置存档!", 2500);
-    curScreen = SCR_HOME;
+      break;
+    case STUDY_MODE:
+      c40.flags ^= FOCUS_MODE;
+      c40Dirty = true;
+      flushDirtySaves(now);
+      sfx.playSelect();
+      break;
+    case COMPANION:
+      beginWifiPortal();
+      break;
+    case DESK_CLOCK:
+      enterScreensaver(now);
+      break;
+    case LIGHT_TOUCH:
+    case RECALL:
+      r37.flags ^= menuIdx == LIGHT_TOUCH ? wp_rewards::LIGHT_TOUCH_OFF : wp_rewards::RECALL_MODE_ON;
+      r37Dirty = true;
+      storage.markDirty();
+      flushDirtySaves(now);
+      sfx.playSelect();
+      break;
+    case ABOUT:
+      enterAbout(SCR_STATS);
+      sfx.playSelect();
+      break;
+    case RESET:
+      resetConfirmation.select(false);
+      curScreen = SCR_RESET_CONFIRM;
+      sfx.playSelect();
+      break;
   }
 }
 
 void handleSensorCal(uint32_t now) {
   if (input.justPressed(BTN_B)) {
     sfx.playBack();
-    curScreen = SCR_STATS;
+    enterAbout(aboutReturnScreen);
     return;
   }
   if (!input.justPressed(BTN_A)) return;
@@ -3469,7 +3890,7 @@ void setup() {
   Serial.begin(115200);
   delay(80);
   WiFi.mode(WIFI_OFF); // Stay completely offline until user enters Wi-Fi / ESP-NOW!
-  Serial.println("\n[WordPet v3.9] Booting Xueersi XiaoMiao ESP32...");
+  Serial.println("\n[WordPet v4.0] Booting Xueersi XiaoMiao ESP32...");
 
   lastActiveMs = millis();
   input.begin(lastActiveMs);
@@ -3478,7 +3899,9 @@ void setup() {
   disp.begin();
 
   // Mount LittleFS and load whichever vocab pack (0..3) was persisted in NVS BEFORE loading word states!
-  storage.begin();
+  const bool mounted = storage.begin();
+  const bool resetUnfinished = mounted && LittleFS.exists(RESET_MARKER) && !completeSaveReset();
+  if (resetUnfinished) vocab.useBuiltIn();
   const uint8_t savedPack = storage.savedActivePack(false);
   bool cacheReleased = false;
   const auto loadBootPack = [&](uint8_t pack) {
@@ -3491,8 +3914,8 @@ void setup() {
     }
     return status;
   };
-  LoadStatus loadStatus = loadBootPack(savedPack);
-  if (loadStatus == LOAD_CORRUPT) {
+  LoadStatus loadStatus = resetUnfinished ? LOAD_CORRUPT : loadBootPack(savedPack);
+  if (loadStatus == LOAD_CORRUPT && !resetUnfinished) {
     const uint8_t previousPack = storage.savedActivePack(true);
     if (previousPack <= 3 && previousPack != savedPack) loadStatus = loadBootPack(previousPack);
   }
@@ -3501,6 +3924,16 @@ void setup() {
     Serial.println("[WordPet] WARN: save load failed, storage is read-only");
     engine.reset(vocab.wordCount);
     engine.cfg.activePack = vocab.activePackId;
+  }
+  sfx.enabled = (engine.cfg.sound != 0);
+  deviceMacValid = esp_read_mac(deviceMac, ESP_MAC_WIFI_STA) == ESP_OK;
+  if (!wp_commercial::loadConfig(c40)) {
+    c40 = wp_commercial::initialConfig(storage.loadedExisting(), engine.stat.answered);
+    c40Dirty = !storageReadOnly;
+    c40SeedRequired = loadStatus == LOAD_FRESH;
+  } else if (!(c40.flags & wp_commercial::FTUE_DONE) && engine.stat.answered > 0) {
+    c40.flags |= wp_commercial::FTUE_DONE;
+    c40Dirty = !storageReadOnly;
   }
   gp3.load();
   gp3.loadV35();
@@ -3530,22 +3963,28 @@ void setup() {
   updateRewardUnlocks();
   flushDirtySaves(millis());
   if (cacheReleased) vocab.reloadRamCacheAfterRadio();
-  sfx.enabled = (engine.cfg.sound != 0);
   initCompanionHooks();
 
-  // Splash
-  disp.clear(Col::PANEL_BG);
-  drawOwnPet(80, 66, engine.pet.stage, ANIM_HAPPY, millis());
-  disp.drawTextCentered(74, "词宠 WordPet v3.9", Col::YELLOW);
-  disp.drawTextCentered(94, "GB2312·Boss·双机联机", Col::CYAN);
+  disp.clear(CommercialCol::PAPER);
+  drawOwnPet(80, 65, engine.pet.stage, ANIM_HAPPY, millis());
+  disp.drawTextCentered(76, "WordPet 词宠 v4.0", CommercialCol::INK);
+  char subtitle[48];
+  snprintf(subtitle, sizeof(subtitle), "%s / %s", petName(), vocab.packName);
+  disp.drawTextWrapped2Lines(4, 95, 152, 26, subtitle, CommercialCol::ACCENT);
   disp.show();
-  sfx.playBoot();
+  if (sfx.enabled && !storageReadOnly) sfx.playBoot();
 
   uint32_t t0 = millis();
   while (millis() - t0 < 950) { sfx.update(); delay(10); }
   lastUptimeTickMs = millis();
+  lastActiveMs = lastUptimeTickMs;
+  if (!storageReadOnly && !(c40.flags & wp_commercial::FTUE_DONE)) {
+    onboardPace = paceIndex(engine.cfg.newPerDay);
+    onboardName = c40.petNameId;
+    curScreen = SCR_ONBOARD;
+  }
 
-  Serial.printf("[WordPet v3.9] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
+  Serial.printf("[WordPet v4.0] Ready! Rst:%d Heap:%u StackFree:%u Day:%u Stage:%u Branch:%u Fish:%u Pack:%s(%u) Font:%u\n",
                 static_cast<int>(esp_reset_reason()),
                 static_cast<unsigned>(ESP.getFreeHeap()),
                 static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)),
@@ -3573,6 +4012,11 @@ void handleFrame(uint32_t now) {
     case SCR_WIFI:       handleWifi(now);      break;
     case SCR_MULTI:      handleMulti(now);     break;
     case SCR_SENSOR_CAL: handleSensorCal(now); break;
+    case SCR_ONBOARD:    handleOnboard(now);   break;
+    case SCR_PRACTICE:   handlePractice(now);  break;
+    case SCR_ABOUT:      handleAbout(now);     break;
+    case SCR_FACTORY_QA: handleFactoryQa(now); break;
+    case SCR_RESET_CONFIRM: handleResetConfirm(now); break;
     default: break;
   }
   if (curScreen != previous && (previous == SCR_STATS || previous == SCR_TRUEFALSE ||
@@ -3597,26 +4041,38 @@ void renderFrame(uint32_t now) {
     case SCR_WIFI:       renderWifi(now);      break;
     case SCR_MULTI:      renderMulti(now);     break;
     case SCR_SENSOR_CAL: renderSensorCal();   break;
+    case SCR_ONBOARD:    renderOnboard(now);   break;
+    case SCR_PRACTICE:   renderPractice(now);  break;
+    case SCR_ABOUT:      renderAbout();        break;
+    case SCR_FACTORY_QA: renderFactoryQa();    break;
+    case SCR_RESET_CONFIRM: renderResetConfirm(now); break;
     default: break;
   }
 
   disp.setOffset(0, 0);
   if (boxPlaying) {
     drawBox(now);
-  } else if (beforeDeadline(now, questToastUntil)) {
-    disp.fillRoundRect(8, 1, 144, 15, Col::PANEL_CARD);
+  } else if (curScreen < SCR_ONBOARD && !(curScreen == SCR_HOME && storageReadOnly) &&
+             beforeDeadline(now, questToastUntil)) {
+    const int toastY = curScreen == SCR_HOME ? 18 : 1;
+    disp.fillRoundRect(8, toastY, 144, 15, Col::PANEL_CARD);
     char toast[36];
     const char* title = perfectToast ? "完美日!宝箱开启" : "任务完成!";
     if (questToastFish) snprintf(toast, sizeof(toast), "%s +%u鱼", title, questToastFish);
     else snprintf(toast, sizeof(toast), "%s", title);
-    disp.drawTextCentered(2, toast, Col::GOLD);
+    disp.drawTextCentered(toastY + 1, toast, Col::GOLD);
     if (curScreen != SCR_HOME && curScreen != SCR_SHOP) drawParticles();
   }
   disp.show(now);
 }
 
-void endRadioIfExited(ScreenId previous) {
+void cleanupExitedScreen(ScreenId previous) {
   if (curScreen == previous) return;
+  if (previous == SCR_FACTORY_QA) {
+    sfx.stop();
+    qaBuzzerRunning = false;
+    return;
+  }
   if (previous == SCR_WIFI) wifiPortal.stop();
   else if (previous == SCR_MULTI) multi.stop();
   else return;
@@ -3632,7 +4088,7 @@ void loop() {
   sfx.update();
   const ScreenId beforeSerial = curScreen;
   companion.pollSerial(Serial);
-  endRadioIfExited(beforeSerial);
+  cleanupExitedScreen(beforeSerial);
   now = millis();
 
   if (now - lastUptimeTickMs >= 60000) {
@@ -3677,7 +4133,7 @@ void loop() {
   }
 
   updateSensors(now, curScreen == SCR_HOME || curScreen == SCR_BOSS || curScreen == SCR_SENSOR_CAL ||
-                     summaryHighFiveActive(),
+                     summaryHighFiveActive() || curScreen == SCR_FACTORY_QA,
                 curScreen == SCR_SENSOR_CAL);
   const uint32_t elapsed = now - lastFrameMs;
   if (elapsed >= 33 || (elapsed >= 12 && input.hasLatchedInput())) {
@@ -3694,7 +4150,7 @@ void loop() {
     if (curScreen == SCR_HOME) startBox(now);
     if (boxPlaying) advanceBox(now);
     else handleFrame(now);
-    endRadioIfExited(previous);
+    cleanupExitedScreen(previous);
     if (curScreen != SCR_SUMMARY) postBoxContinue = POST_BOX_NONE;
     if (curScreen == SCR_HOME) {
       if (dailySummaryDay) returnHomeFromExpedition(now);
