@@ -1043,9 +1043,12 @@ void drawNextGoal() {
   const uint8_t stage = engine.pet.stage;
   const int tasks = __builtin_popcount(g35.questBits);
   if (!stage) {
-    progress = currentEggProgress();
+    uint32_t learned = 0;
+    for (const auto& s : shelf) learned += s.learned;
+    progress = wp_growth::eggProgress(g35, static_cast<uint16_t>(min<uint32_t>(UINT16_MAX, learned)));
+    const unsigned eggStep = min<unsigned>(4u, static_cast<unsigned>(max<uint32_t>(g35.gp, learned)));
     if (!progress) snprintf(goal, sizeof(goal), "蛋0%% 学1词");
-    else if (progress == 30) snprintf(goal, sizeof(goal), "蛋30%% 差%u词裂纹", 5 - static_cast<unsigned>(g35.gp));
+    else if (progress == 30) snprintf(goal, sizeof(goal), "蛋30%% 差%u词裂纹", 5u - eggStep);
     else if (progress == 60) snprintf(goal, sizeof(goal), "蛋60%% 完成远征");
     else if (g35.gp < 3) snprintf(goal, sizeof(goal), "破蛋差%luGP", (unsigned long)(3 - g35.gp));
     else snprintf(goal, sizeof(goal), g35.lastCompanionDay == engine.day.studyDay ? "明天远征破蛋!" : "完成远征破蛋!");
@@ -1076,7 +1079,7 @@ void drawNextGoal() {
       const auto& slot = shelf[vocab.activePackId];
       const uint8_t stars = (g35.starBits >> (vocab.activePackId * 3)) & 7;
       const int percent = !engine.vocabCount ? 0 : stars & 2 ? slot.rare * 100 / engine.vocabCount : silverProgress();
-      snprintf(goal, sizeof(goal), "闪光%u %s星%d%%", slot.rare - slot.legendary, stars & 2 ? "金" : "银", percent);
+      snprintf(goal, sizeof(goal), "闪光%u %s星%d%%", slot.rare, stars & 2 ? "金" : "银", percent);
       progress = min(100, percent * 100 / (stars & 2 ? 90 : 60));
     }
   }
@@ -1789,6 +1792,7 @@ void renderEvolve(uint32_t now) {
 
 // ---------------- Logic Handlers ----------------
 void enterScreensaver(uint32_t now) {
+  flushDirtySaves(now);
   curScreen = SCR_SCREENSAVER;
   juice.drawScreensaver(disp, engine.pet.stage, now);
   disp.show();
@@ -2656,8 +2660,16 @@ void loop() {
     case SCR_EVOLVE:    handleEvolve(now);    renderEvolve(now);    break;
     case SCR_RESCUE:    handleRescue(now);    renderRescue(now);    break;
     case SCR_BOSS:      handleBoss(now);      renderBoss(now);      break;
-    case SCR_TRUEFALSE: handleTrueFalse(now); renderTrueFalse(now); break;
-    case SCR_SYLLABLE:  handleSyllable(now);  renderSyllable(now);  break;
+    case SCR_TRUEFALSE:
+      handleTrueFalse(now);
+      if (curScreen == SCR_TRUEFALSE) renderTrueFalse(now);
+      else flushDirtySaves(now);
+      break;
+    case SCR_SYLLABLE:
+      handleSyllable(now);
+      if (curScreen == SCR_SYLLABLE) renderSyllable(now);
+      else flushDirtySaves(now);
+      break;
     case SCR_WIFI:      handleWifi(now);      renderWifi(now);      break;
     case SCR_MULTI:     handleMulti(now);     renderMulti(now);     break;
     case SCR_SENSOR_CAL: handleSensorCal(now); renderSensorCal();    break;
