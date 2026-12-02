@@ -17,7 +17,7 @@ static void testV35Codec() {
   src.v35.streakDays = 0x1234;
   src.v35.bestStreak = 0x5678;
   src.v35.streakShields = 2;
-  src.v35.dailyMiniFish = 10;
+  src.v35.dailyMiniFish = 5;
   src.v35.lastAdvanceCalDay = 0x11223344;
   src.v35.slotBox2[0] = 0x201;
   src.v35.slotBox4[1] = 0x302;
@@ -31,7 +31,7 @@ static void testV35Codec() {
   uint8_t bytes[GameplayV3::V35_SAVE_BYTES]{};
   src.encodeV35(bytes);
   const uint8_t expected[] = {
-    1, 1, 0x23, 0x01, 0xBC, 0x0A, 0x34, 0x12, 0x78, 0x56, 2, 10, 0x44, 0x33, 0x22, 0x11,
+    1, 1, 0x23, 0x01, 0xBC, 0x0A, 0x34, 0x12, 0x78, 0x56, 2, 5, 0x44, 0x33, 0x22, 0x11,
     1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4,
     0x43, 5, 0x54, 6, 0x65, 7, 1, 4, 3, 2, 1
   };
@@ -44,6 +44,8 @@ static void testV35Codec() {
   assert(dst.v35.slotBox5[3] == 0x403 && dst.v35.lastStreakCalDay == 0x01020304);
   dst.encodeV35(bytes);
   assert(std::memcmp(bytes, expected, sizeof(bytes)) == 0);
+  bytes[11] = 10;
+  assert(dst.decodeV35(bytes, sizeof(bytes)) && dst.v35.dailyMiniFish == 5);
   bytes[0] = 2;
   assert(!dst.decodeV35(bytes, sizeof(bytes)) && dst.v35.ver == 1);
 }
@@ -113,6 +115,62 @@ int main() {
   DayLogEntry e{};
   assert(dstLogs.get(1, e) && e.studyDay == 12 && e.correct == 11);
 
+  GrowthSaveV36 growth, restoredGrowth;
+  GameplaySaveV35 v35, restoredV35;
+  bool hasExtension = true;
+  restoredGrowth.gp = 999;
+  assert(wp_backup::deserializeBackup(buf.data(), buf.size(), 600, packCrc, dst, dstV3, dstLogs,
+                                      &restoredV35, &restoredGrowth, &hasExtension));
+  assert(!hasExtension && restoredGrowth.gp == 0 && !(restoredGrowth.flags & wp_growth::MIGRATED));
+
+  v35.lightCalibrated = 1;
+  v35.streakShields = 2;
+  v35.dailyMiniFish = 3;
+  v35.slotBox5[3] = 0x123;
+  growth.flags = wp_growth::MIGRATED;
+  growth.gp = 42987;
+  growth.companionDays = 73;
+  growth.lastCompanionDay = 12;
+  wp_growth::rollQuests(growth, 12, v35.streakShields);
+  growth.questBits = 3;
+  growth.questProg[0] = 1;
+  growth.accessoryOwned = 0x5FF;
+  growth.equipped[0] = 2;
+  growth.equipped[1] = 7;
+  growth.plaqueLevel = 400000;
+  growth.plaquePaid = 6178;
+  growth.shinyAnnounced = 376;
+  growth.legendaryAnnounced = 59;
+  growth.starBits = 0x65C;
+  growth.fishVault = 9987;
+  growth.fishToday = 19;
+  growth.perfectStreak = 7;
+  growth.bestPerfectStreak = 9;
+  growth.festivalCalDay = 21874;
+  growth.reserved[7] = 0xA9;
+  std::vector<uint8_t> extended(need + wp_backup::EXTENSION_BYTES);
+  assert(wp_backup::serializeBackup(src, srcV3, srcLogs, packCrc, extended.data(), extended.size() - 1,
+                                    &v35, &growth) == 0);
+  assert(wp_backup::serializeBackup(src, srcV3, srcLogs, packCrc, extended.data(), extended.size(),
+                                    &v35, &growth) == extended.size());
+  assert(std::memcmp(extended.data(), "WPB2", 4) == 0);
+  assert(std::memcmp(extended.data() + wp_backup::HEADER_BYTES, buf.data() + wp_backup::HEADER_BYTES,
+                     need - wp_backup::HEADER_BYTES) == 0);
+  assert(wp_backup::deserializeBackup(extended.data(), extended.size(), 600, packCrc, dst, dstV3, dstLogs,
+                                      &restoredV35, &restoredGrowth, &hasExtension));
+  assert(hasExtension && dst.pet.fish == src.pet.fish && dstLogs.size() == srcLogs.size());
+  assert(std::memcmp(&v35, &restoredV35, sizeof(v35)) == 0);
+  assert(std::memcmp(&growth, &restoredGrowth, sizeof(growth)) == 0);
+
+  // Validate the extension before touching any outputs, even with a matching payload CRC.
+  extended[need] = 2;
+  auto* payload = extended.data() + wp_backup::HEADER_BYTES;
+  wp_storage_detail::writeLe32(extended.data() + 16, wpCrc32(payload, extended.size() - wp_backup::HEADER_BYTES));
+  dst.pet.fish = 42;
+  assert(!wp_backup::deserializeBackup(extended.data(), extended.size(), 600, packCrc, dst, dstV3, dstLogs,
+                                       &restoredV35, &restoredGrowth, &hasExtension));
+  assert(dst.pet.fish == 42 && restoredGrowth.gp == growth.gp);
+
   // Corruption rejection (flip 1 bit in payload)
   buf[buf.size() - 5] ^= 0x01;
   WordPetEngine untouched;
@@ -121,6 +179,6 @@ int main() {
   assert(!wp_backup::deserializeBackup(buf.data(), buf.size(), 600, packCrc, untouched, dstV3, dstLogs));
   assert(untouched.pet.fish == 77);
 
-  std::printf("PASS: legacy WPB1 (%zu bytes), corruption rejection and v35 codec\n", written);
+  std::printf("PASS: legacy WPB1 (%zu bytes), WPB2 round-trip, corruption rejection and v35 codec\n", written);
   return 0;
 }

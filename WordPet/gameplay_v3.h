@@ -206,7 +206,7 @@ private:
 };
 
 inline PetBranch evaluateBranch(WordPetEngine& engine, const GameplaySaveV3& save) {
-  if (engine.pet.stage < 2 || engine.pet.branch != BRANCH_NONE) {
+  if (engine.pet.stage < 3 || engine.pet.branch != BRANCH_NONE) {
     return static_cast<PetBranch>(engine.pet.branch);
   }
   const auto& stat = engine.stat;
@@ -244,9 +244,6 @@ inline BranchPerks getBranchPerks(uint8_t branch) {
 }
 
 namespace wp_gameplay_detail {
-inline void grantFish(WordPetEngine& engine, uint16_t amount) {
-  engine.grantCappedFish(amount);
-}
 
 template<std::size_t Capacity, class ComesBefore>
 inline void insertWord(uint16_t (&words)[Capacity], uint8_t& count, uint16_t word, ComesBefore before) {
@@ -315,7 +312,7 @@ struct RescueState {
     active = false;
     engine.pet.flags &= ~PET_FLAG_IN_BOX;
     engine.pet.mood = std::min<unsigned>(100, engine.pet.mood + 20);
-    wp_gameplay_detail::grantFish(engine, 3);
+    engine.grantBonusFish(5);
     return "小喵跳出纸箱啦!";
   }
 };
@@ -357,7 +354,7 @@ public:
     }
   }
 
-  // True signals a new dodge. GameplayV3 settles its fish reward for a weekly battle.
+  // True signals a new dodge.
   bool updateLightDodge(int lightAdc, uint32_t nowMs) {
     return updateLightDodge(lightAdc, nowMs, -1);
   }
@@ -389,7 +386,6 @@ private:
   friend class GameplayV3;
   uint32_t phaseStartedMs_ = 0;
   uint16_t battleDay_ = 0;
-  uint16_t pendingDodgeFish_ = 0;
   bool hasAmbient_ = false;
   bool weekly_ = false;
 
@@ -397,7 +393,6 @@ private:
     dodgeSuccess = true;
     phase = BOSS_WAITING;
     phaseStartedMs_ = nowMs;
-    if (weekly_ && pendingDodgeFish_ < UINT16_MAX) ++pendingDodgeFish_;
     return true;
   }
 
@@ -596,9 +591,9 @@ class GameplayV3 {
 public:
   static constexpr uint8_t CHEST_DECO_FLAG = 0x80;
   static constexpr uint8_t DECO_PRICES[4] = {12, 18, 15, 24};
-  static constexpr uint8_t SHIELD_PRICE = 25;
-  static constexpr uint8_t MAX_SHIELDS = 2;
-  static constexpr uint8_t DAILY_MINI_FISH_CAP = 10;
+  static constexpr uint8_t SHIELD_PRICE = 30;
+  static constexpr uint8_t MAX_SHIELDS = wp_growth::MAX_SHIELDS;
+  static constexpr uint8_t DAILY_MINI_FISH_CAP = 5;
   GameplaySaveV3 save;
   GameplaySaveV35 v35;
 
@@ -612,8 +607,8 @@ public:
     return DAILY_MINI_FISH_CAP - std::min<uint8_t>(DAILY_MINI_FISH_CAP, v35.dailyMiniFish);
   }
 
-  uint8_t grantMiniFish(WordPetEngine& engine, uint16_t amount) {
-    const uint8_t granted = engine.grantCappedFish(std::min<uint16_t>(miniFishRemaining(), amount));
+  uint8_t grantMiniFish(WordPetEngine& engine, GrowthSaveV36& growth, uint16_t amount) {
+    const uint8_t granted = wp_growth::grantDailyFish(engine, growth, std::min<uint16_t>(miniFishRemaining(), amount));
     v35.dailyMiniFish += granted;
     return granted;
   }
@@ -622,24 +617,6 @@ public:
     if (v35.streakShields >= MAX_SHIELDS || engine.pet.fish < SHIELD_PRICE) return false;
     engine.pet.fish -= SHIELD_PRICE;
     ++v35.streakShields;
-    return true;
-  }
-
-  bool recordDailyCompletion(uint16_t studyDay, uint32_t calDay = 0) {
-    if (studyDay <= v35.lastStreakDay) return false;
-    uint32_t gap = studyDay - v35.lastStreakDay - 1;
-    if (v35.lastStreakCalDay && calDay > v35.lastStreakCalDay) {
-      gap = std::max(gap, calDay - v35.lastStreakCalDay - 1);
-    }
-    if (v35.streakDays && gap <= v35.streakShields) {
-      v35.streakShields -= gap;
-      v35.streakDays = std::min<uint32_t>(UINT16_MAX, uint32_t{v35.streakDays} + gap + 1);
-    } else {
-      v35.streakDays = 1;
-    }
-    v35.bestStreak = std::max<uint16_t>(+v35.bestStreak, +v35.streakDays);
-    v35.lastStreakDay = studyDay;
-    v35.lastStreakCalDay = calDay;
     return true;
   }
 
@@ -703,40 +680,34 @@ public:
     return battle.start(engine, weekly, nowMs, rng);
   }
 
-  bool updateLightDodge(WordPetEngine& engine, BossBattle& battle, int lightAdc, uint32_t nowMs) {
-    const bool dodged = battle.updateLightDodge(lightAdc, nowMs, normalizedLightDarkness(lightAdc));
-    collectDodgeFish(engine, battle);
-    return dodged;
+  bool updateLightDodge(BossBattle& battle, int lightAdc, uint32_t nowMs) {
+    return battle.updateLightDodge(lightAdc, nowMs, normalizedLightDarkness(lightAdc));
   }
 
-  bool triggerManualDodge(WordPetEngine& engine, BossBattle& battle, uint32_t nowMs) {
-    const bool dodged = battle.triggerManualDodge(nowMs);
-    collectDodgeFish(engine, battle);
-    return dodged;
+  bool triggerManualDodge(BossBattle& battle, uint32_t nowMs) {
+    return battle.triggerManualDodge(nowMs);
   }
 
   BossPhase submitBossAnswer(WordPetEngine& engine, BossBattle& battle, bool correct, uint32_t nowMs) {
-    collectDodgeFish(engine, battle);
     if (!battle.active()) return battle.phase;
     battle.answer(correct, nowMs);
     if (battle.phase == BOSS_WON && battle.weekly_ && save.lastBossDay < battle.battleDay_) {
       save.lastBossDay = battle.battleDay_;
       if (save.bossWins < UINT8_MAX) ++save.bossWins;
-      wp_gameplay_detail::grantFish(engine, 8);
+      engine.grantBonusFish(15);
       battle.chestDropped = true;
     }
     return battle.phase;
   }
 
-  void exitBoss(WordPetEngine& engine, BossBattle& battle) {
-    collectDodgeFish(engine, battle);
+  void exitBoss(BossBattle& battle) {
     if (battle.active()) battle.phase = BOSS_IDLE;
   }
 
-  uint8_t claimBossChest(WordPetEngine& engine, BossBattle& battle, uint32_t (*rng)()) {
+  uint8_t claimBossChest(BossBattle& battle, uint32_t (*rng)()) {
     if (!battle.chestDropped) return 0;
     battle.chestDropped = false;
-    return openGoldenChest(engine, rng);
+    return openGoldenChest(rng);
   }
 
   bool buyOrToggleDeco(WordPetEngine& engine, uint8_t decoIdx, bool& outBought) {
@@ -756,8 +727,8 @@ public:
     return true;
   }
 
-  // Returns fish awarded (4–8) or CHEST_DECO_FLAG | DecoBit.
-  uint8_t openGoldenChest(WordPetEngine& engine, uint32_t (*rng)()) {
+  // A weekly chest can also contain furniture.
+  uint8_t openGoldenChest(uint32_t (*rng)()) {
     if (save.chestsOpened < UINT8_MAX) ++save.chestsOpened;
     uint8_t available[4], count = 0;
     for (uint8_t i = 0; i < 4; ++i) {
@@ -768,9 +739,7 @@ public:
       save.decoOwned |= bit;
       return CHEST_DECO_FLAG | bit;
     }
-    const uint8_t fish = 4 + (rng ? rng() % 5 : 0);
-    wp_gameplay_detail::grantFish(engine, fish);
-    return fish;
+    return 0;
   }
 
   bool markMonsterTamed(uint16_t wordIdx) {
@@ -904,8 +873,5 @@ private:
   static constexpr std::size_t SAVE_BYTES = 18 + WordPetEngine::BITMAP_BYTES;
 #endif
 
-  static void collectDodgeFish(WordPetEngine& engine, BossBattle& battle) {
-    wp_gameplay_detail::grantFish(engine, battle.pendingDodgeFish_);
-    battle.pendingDodgeFish_ = 0;
-  }
+
 };

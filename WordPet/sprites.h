@@ -164,9 +164,8 @@ static const char* const SPR_WIZARD_ACC[18] = {
 };
 
 // Draw animated pet centered around (cx, baseY) at given scale (2 = 36x36)
-inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodAnim anim, uint32_t nowMs, int scale = 2) {
-  int bob = 0;
-  int tiltX = 0;
+inline void petMotion(uint8_t stage, PetMoodAnim anim, uint32_t nowMs, int& bob, int& tiltX) {
+  bob = tiltX = 0;
   if (anim == ANIM_HAPPY) {
     int phase = (nowMs / 90) % 4;
     bob = (phase == 1 || phase == 2) ? -6 : 0;
@@ -181,6 +180,12 @@ inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodA
     if (stage == 0) tiltX = ((nowMs / 350) % 4 == 1) ? -1 : (((nowMs / 350) % 4 == 3) ? 1 : 0);
   }
 
+}
+
+inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodAnim anim,
+                    uint32_t nowMs, int scale = 2, bool builtInHat = true) {
+  int bob, tiltX;
+  petMotion(stage, anim, nowMs, bob, tiltX);
   // Ground shadow
   int shW = (stage == 0 ? 12 : 14) * scale - (bob < -2 ? 4 : 0);
   d.fillRoundRect(cx - shW / 2, baseY - 2, shW, 4, rgb565(30, 62, 42));
@@ -266,9 +271,9 @@ inline void drawPet(DisplayST7735& d, int cx, int baseY, uint8_t stage, PetMoodA
   }
 
   // Evolution stage accessories (hat / glasses / wizard hat)
-  if (stage == 2) {
+  if (stage == 2 && builtInHat) {
     drawPixelArt(d, x, y - 2 * scale, SPR_SCHOLAR_ACC, 18, 18, scale, stage);
-  } else if (stage >= 3) {
+  } else if (stage >= 3 && builtInHat) {
     drawPixelArt(d, x, y - 4 * scale, SPR_WIZARD_ACC, 18, 18, scale, stage);
   }
 

@@ -13,44 +13,94 @@ inline void sparkle(DisplayST7735& d, int x, int y, uint16_t color) {
 }
 }
 
-inline void drawPetWithBranch(DisplayST7735& d, int cx, int baseY, uint8_t stage,
-                              uint8_t branch, PetMoodAnim anim, uint32_t nowMs, int scale = 2) {
-  if (scale <= 0) return;
-  drawPet(d, cx, baseY, stage, anim, nowMs, scale);
-  if (stage < 2 || branch < 1 || branch > 3) return;
+namespace WordPetArt {
+constexpr const char* Accessories[][6] = {
+  {"........", "KK....KK", "KRRKKRRK", "KRRRPRRK", "KRRKKRRK", ".KK..KK."},
+  {"...Y....", "...Y....", ".YYYYY..", "..YYY...", "..Y.Y...", ".K...K.."},
+  {"..........", ".KK...KK..", "KK.KKK.KK.", ".K.K.K.K..", "..KK.KK...", ".........."},
+  {".KKKKKKK..", ".RRRRRKK..", "KRRRRK.K..", "KRWRRK.K..", "KRWRK..K..", "KKKK......"},
+  {"..........", ".Y...Y..Y.", ".KY.YY.YK.", ".KYYYYYYK.", ".KYRYRYK..", "..KKKKK..."},
+  {"..........", "...KKKK...", "..KOOOOK..", "..KOWOOK..", ".KKKKKKKK.", ".OOOOOOOO."},
+  {"..........", "KKKKKKKK..", "KRRRRRRKK.", ".KKKKKRRK.", ".....KRRK.", ".....KRKK."},
+  {"....YY....", "..YYWWYY..", ".YW....WY.", "..YYYYYY..", "..........", ".........."},
+  {"..........", ".KKKKKKKK.", ".KRRRRRRK.", "...KYYK...", "..KYYYYK..", "...KYYK..."},
+  {"..........", ".KK....KK.", ".KPKKKKPK.", ".KPPPPPPK.", ".KPPKKPPK.", "..KK..KK.."},
+  {"...KKK....", ".KKHHHKK..", "KHHHHHHHK.", ".KKHHHKKY.", "...KKK..Y.", "........Y."},
+  {"W........W", "WW......WW", "GWW....WWG", ".GG....GG.", "..G....G..", "...Y..Y..."}
+};
+constexpr uint8_t AccessoryWidths[] = {8, 8, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10};
+struct Anchor { int8_t x, y; };
+constexpr Anchor AccessoryAnchors[][3] = {
+  {{-4, 10}, {-4, 11}, {-4, 12}}, // Neck
+  {{ 2,  0}, { 2, -2}, { 2, -3}}, // Hair clip
+  {{-5,  5}, {-5,  5}, {-5,  6}}, // Glasses
+  {{ 3, 10}, { 3, 10}, { 3, 11}}, // Cape
+  {{-5, -3}, {-5, -4}, {-5, -4}},
+  {{-5, -3}, {-5, -4}, {-5, -4}},
+  {{-5, 10}, {-5, 11}, {-5, 12}},
+  {{-5, -4}, {-5, -5}, {-5, -5}},
+  {{-5, 10}, {-5, 11}, {-5, 12}},
+  {{-5, -1}, {-5, -2}, {-5, -3}},
+  {{-5, -3}, {-5, -4}, {-5, -4}},
+  {{ 4,  8}, { 4,  8}, { 4,  9}},
+};
 
-  // Match the position of the body sprite in drawPet.
-  int bob = 0;
-  int tilt = 0;
-  switch (anim) {
-    case ANIM_HAPPY: {
-      const int phase = nowMs / 90 % 4;
-      bob = phase == 1 || phase == 2 ? -6 : 0;
-      break;
-    }
-    case ANIM_EAT: bob = nowMs / 120 % 2 ? -2 : 0; break;
-    case ANIM_SLEEP: bob = nowMs / 700 % 2 ? 1 : 0; break;
-    case ANIM_SAD: tilt = nowMs / 140 % 2 ? -1 : 1; break;
-    default: bob = nowMs / 450 % 2 ? -2 : 0; break;
+inline void drawGrowingEgg(DisplayST7735& d, int cx, int baseY, uint8_t progress, uint32_t now, int scale) {
+  const uint8_t shake = (now / 90) % 30;
+  const int tilt = progress && shake < 6 ? (shake % 2 ? 2 : -2) : 0;
+  const int x = cx - 8 * scale + tilt, y = baseY - 16 * scale;
+  d.fillRoundRect(cx - 6 * scale, baseY - 2, 12 * scale, 4, Col::DARK_GREEN);
+  drawPixelArt(d, x, y, SPR_EGG, 16, 16, scale, 0);
+  const auto line = [&](int x0, int y0, int x1, int y1) {
+    d.drawLine(x + x0 * scale, y + y0 * scale, x + x1 * scale, y + y1 * scale, Ink);
+  };
+  d.fillRect(x + 3 * scale, y + 6 * scale, 8 * scale, 2 * scale, spriteColor('W', 0));
+  if (progress >= 60) {
+    line(2, 5, 4, 6);
+    line(4, 6, 5, 4);
+    line(5, 4, 7, 5);
   }
+  if (progress >= 90) {
+    line(7, 9, 9, 8);
+    line(9, 8, 10, 9);
+    line(10, 9, 14, 7);
+    if ((now / 180) % 19 < 5) {
+      const int height = (now / 180) % 19 == 4 ? 1 : scale;
+      d.fillRect(x + 6 * scale, y + 7 * scale, scale, height, Ink);
+      d.fillRect(x + 9 * scale, y + 7 * scale, scale, height, Ink);
+    }
+  }
+}
+} // namespace WordPetArt
+
+inline void drawPetWithBranch(DisplayST7735& d, int cx, int baseY, uint8_t stage,
+                              uint8_t branch, PetMoodAnim anim, uint32_t nowMs, int scale = 2,
+                              uint8_t egg = 0, const uint8_t* worn = nullptr) {
+  if (scale <= 0) return;
+  if (!stage) { WordPetArt::drawGrowingEgg(d, cx, baseY, egg, nowMs, scale); return; }
+  const bool customHat = worn && worn[0] && worn[0] != 3;
+  drawPet(d, cx, baseY, stage, anim, nowMs, scale, !customHat);
+
+  int bob, tilt;
+  petMotion(stage, anim, nowMs, bob, tilt);
   const int x = cx + tilt;
   const int y = baseY - 18 * scale + bob;
   const int twinkle = (nowMs / 170) % 4;
-  if (branch == 1) {
+  if (stage >= 2 && branch == 1) {
     static const char* const book[] = {
       "KKK.KKK", "KWWKWWK", "KOWKWOK", "KWWKWWK", ".KKKKK."
     };
     drawPixelArt(d, x - 4 * scale, y + 12 * scale, book, 7, 5, scale, 1);
     d.fillRect(x + 3 * scale, y + 5 * scale, scale, scale, Col::WHITE);
     WordPetArt::sparkle(d, x - 9 * scale - 3, y + 5 * scale - twinkle, Col::YELLOW);
-  } else if (branch == 2) {
+  } else if (stage >= 2 && branch == 2) {
     static const char* const bolt[] = {
       "...KK", "..KYK", ".KYK.", "KYYYK", ".KYK.", ".KK.."
     };
     drawPixelArt(d, x - 2 * scale, y - (stage >= 3 ? 5 : 4) * scale, bolt, 5, 6, scale, stage);
     WordPetArt::sparkle(d, x + 9 * scale + 2 + twinkle, y + 5 * scale - twinkle, Col::CYAN);
     d.pixel(x - 9 * scale - 2, y + 9 * scale + twinkle, Col::WHITE);
-  } else {
+  } else if (stage >= 2 && branch == 3) {
     const int shieldX = x - 3 * scale, shieldY = y + 12 * scale;
     d.fillRect(x - 7 * scale, y + 11 * scale, 2 * scale, 5 * scale, Col::DARK_GREEN);
     d.fillRect(x - 8 * scale, y + 14 * scale, scale, 2 * scale, Col::GREEN);
@@ -63,6 +113,16 @@ inline void drawPetWithBranch(DisplayST7735& d, int cx, int baseY, uint8_t stage
     d.fillRect(shieldX + 2 * scale, shieldY + 2 * scale, 2 * scale, 2 * scale, Col::GREEN);
     WordPetArt::sparkle(d, x - 9 * scale - 2, y + 10 * scale - twinkle, Col::CREAM);
   }
+  if (worn) {
+    for (int slot = 1; slot >= 0; --slot) {
+      const uint8_t id = worn[slot];
+      if (!id || id > 12) continue;
+      const auto anchor = WordPetArt::AccessoryAnchors[id - 1][std::min<int>(3, stage) - 1];
+      drawPixelArt(d, x + anchor.x * scale, y + anchor.y * scale, WordPetArt::Accessories[id - 1],
+                   WordPetArt::AccessoryWidths[id - 1], 6, scale, stage);
+    }
+  }
+
 }
 
 inline void drawRoomDecorations(DisplayST7735& d, uint8_t decoMask, int grassY,
@@ -175,7 +235,7 @@ inline void drawBossMonster(DisplayST7735& d, int cx, int cy, uint8_t hp, uint8_
                             bool charging, int chargePct, bool hurtFlash, bool dodged,
                             uint32_t nowMs) {
   using namespace WordPetArt;
-  // Mirror the left half to make a 36 × 28 sprite with a continuous silhouette.
+  // Mirror the left half to make a 36 x 28 sprite with a continuous silhouette.
   static const char half[14][10] = {
     ".K...K...", ".YK.KYK..", ".KYYKYYK.",
     "..KKYKKKK", "...KYYYYY", "....KMMMM",

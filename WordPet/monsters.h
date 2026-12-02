@@ -3,7 +3,7 @@
 
 inline void drawWordMonster(DisplayST7735& d, int x, int y, const char* wordEn,
                             uint8_t posId, uint8_t hp, uint8_t maxHp,
-                            bool hurtFlash, bool tamed, uint32_t nowMs, int scale = 2) {
+                            bool hurtFlash, bool tamed, uint32_t nowMs, int scale = 2, uint8_t rarity = 0) {
   if (scale <= 0) return;
   uint32_t hash = 2166136261u;
   for (const char* p = wordEn; p && *p; ++p) {
@@ -16,9 +16,11 @@ inline void drawWordMonster(DisplayST7735& d, int x, int y, const char* wordEn,
     {rgb565(239, 103, 82),  rgb565(160, 64, 70),  rgb565(255, 188, 128)},
     {rgb565(93, 192, 230),  rgb565(47, 117, 160), rgb565(172, 247, 248)},
     {rgb565(84, 197, 150),  rgb565(43, 125, 101), rgb565(174, 250, 191)},
-    {rgb565(170, 134, 217), rgb565(100, 74, 151), rgb565(227, 194, 255)}
+    {rgb565(170, 134, 217), rgb565(100, 74, 151), rgb565(227, 194, 255)},
+    {rgb565(146, 234, 242), rgb565(63, 153, 171), Col::WHITE},
+    {Col::GOLD, rgb565(185, 113, 29), Col::CREAM}
   };
-  const Palette& pal = Palettes[posId < 4 ? posId : 4];
+  const Palette& pal = Palettes[rarity == 2 ? 6 : rarity == 1 ? 5 : posId < 4 ? posId : 4];
   const uint16_t outline = rgb565(38, 31, 49);
   const uint16_t body = hurtFlash ? Col::CREAM : pal.body;
 
@@ -76,6 +78,19 @@ inline void drawWordMonster(DisplayST7735& d, int x, int y, const char* wordEn,
     putPair(4, 5, glow);
   }
   putPair(5, 6, outline);
+  if (rarity) {
+    const int frame = nowMs / 160 % 4;
+    for (int i = 0; i < 2; ++i) {
+      const int sx = x + (i ? 11 : 1) * scale;
+      const int sy = y + (2 + (frame + i * 2) % 4 * 2) * scale;
+      d.hline(sx - 1, sy, 3, pal.accent);
+      d.vline(sx, sy - 1, 3, rarity == 2 ? Col::GOLD : pal.accent);
+    }
+    if (rarity == 2) {
+      d.fillRect(x + 4 * scale, y + scale, 4 * scale, scale, Col::GOLD);
+      for (int c = 4; c < 8; ++c) if (c != 5) d.fillRect(x + c * scale, y, scale, scale, Col::GOLD);
+    }
+  }
 }
 
 inline void drawMonsterHpBar(DisplayST7735& d, int x, int y, uint8_t hp, uint8_t maxHp) {

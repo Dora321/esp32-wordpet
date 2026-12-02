@@ -1060,7 +1060,7 @@
     }
 
     async function restoreBackupBytes(link, bytes) {
-      if (bytes.length < 24 || String.fromCharCode(...bytes.subarray(0, 4)) !== "WPB1") {
+      if (bytes.length < 20 || !["WPB1", "WPB2"].includes(String.fromCharCode(...bytes.subarray(0, 4)))) {
         throw new Error("不是有效的 WordPet 存档文件 (.wpb)。");
       }
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

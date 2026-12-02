@@ -1,6 +1,6 @@
 #pragma once
 
-#include "wordpet_engine.h"
+#include "growth_v36.h"
 
 #include <cstring>
 
@@ -151,7 +151,10 @@ public:
     return pack;
   }
 
+  bool loadedExisting() const { return loadedExisting_; }
+
   bool load(WordPetEngine& engine, uint16_t count, uint32_t packCrc, uint32_t nowMs = 0, uint8_t packId = 0) {
+    loadedExisting_ = false;
     if (count > WP_MAX_WORDS || !begin()) return false;
     const uint8_t slot = packId <= 3 ? packId : 0;
     Preferences prefs;
@@ -161,6 +164,7 @@ public:
       const bool hasGlobal = readLatestGlobalSnapshot(prefs, active_);
       prefs.end();
       if (!hasGlobal) return false;
+      loadedExisting_ = true;
 
       engine.reset(count);
       applySnapshot(engine, active_);
@@ -187,7 +191,8 @@ public:
     }
     if (opened) prefs.end();
 
-    if (!loadLegacy(engine, count)) engine.reset(count);
+    loadedExisting_ = loadLegacy(engine, count);
+    if (!loadedExisting_) engine.reset(count);
     engine.cfg.activePack = slot;
     return flush(engine, packCrc, nowMs, true);
   }
@@ -242,25 +247,21 @@ public:
   }
 
   // Read an inactive slot without replacing the active engine or its daily state.
-  bool countSlotBoxes(uint8_t slot, uint16_t count, uint32_t packCrc,
-                      uint16_t& box2, uint16_t& box4, uint16_t& box5) {
-    box2 = box4 = box5 = 0;
+  bool countSlotBoxes(uint8_t slot, uint16_t count, uint32_t packCrc, wp_growth::ShelfStats& stats) {
     if (count > WP_MAX_WORDS || !begin()) return false;
     std::unique_ptr<uint8_t[]> data(new (std::nothrow) uint8_t[wordStateFileSize(count)]);
     SaveLocation location = NONE;
     if (!data || !findSlotFile(slot, count, packCrc, data.get(), location)) return false;
     const uint8_t* bytes = data.get() + wp_storage_detail::DATA_OFFSET;
     for (uint16_t i = 0; i < count; ++i, bytes += sizeof(WordState)) {
-      const uint8_t box = bytes[2] & 7;
-      box2 += box >= 2;
-      box4 += box >= 4;
-      box5 += box >= 5;
+      stats.count(bytes[2] & 7, bytes[2] >> 3, bytes[3]);
     }
     return true;
   }
 
 private:
   static constexpr uint8_t SCHEMA = 2;
+  bool loadedExisting_ = false;
   enum SaveLocation { NONE, PRIMARY, BACKUP };
 
   static void slotPath(char (&out)[16], uint8_t slot, const char* ext) {

@@ -21,7 +21,7 @@ static void testBranches() {
   gameplay.recordAnswerTime(2400);
   assert(gameplay.save.timedAnswers == 2 && gameplay.save.totalAnswerMs == 4400);
   assert(gameplay.evaluateBranch(engine) == BRANCH_NONE);
-  engine.pet.stage = 2;
+  engine.pet.stage = 3;
   engine.day.totalDays = 5;
   assert(gameplay.evaluateBranch(engine) == BRANCH_FLASH);
   gameplay.save.totalAnswerMs = 4402;
@@ -95,8 +95,8 @@ static void testRescue() {
   engine.pet.mood = 70;
   const char* message = rescue.submitAnswer(engine, true);
   assert(message && std::strcmp(message, "小喵跳出纸箱啦!") == 0);
-  assert(engine.pet.flags == 0x08 && engine.pet.mood == 90 && engine.pet.fish == 8);
-  assert(!rescue.submitAnswer(engine, true) && engine.pet.fish == 8);
+  assert(engine.pet.flags == 0x08 && engine.pet.mood == 90 && engine.pet.fish == 10);
+  assert(!rescue.submitAnswer(engine, true) && engine.pet.fish == 10);
 
   engine.reset(10);
   engine.words[2] = {3, 1, 0, 0};
@@ -136,14 +136,14 @@ static void testCalibratedDodge() {
 
     engine.day.studyDay = 7;
     assert(gameplay.startBoss(engine, boss, 0));
-    assert(!gameplay.triggerManualDodge(engine, boss, 0));
-    assert(!gameplay.updateLightDodge(engine, boss, 1200, 0));
-    assert(!gameplay.updateLightDodge(engine, boss, reverse ? 1439 : 961, BossBattle::WAIT_MS));
-    assert(gameplay.updateLightDodge(engine, boss, reverse ? 1440 : 960, BossBattle::WAIT_MS + 50));
-    assert(boss.dodgeSuccess && boss.playerShield == 3 && engine.pet.fish == 6);
-    assert(!gameplay.triggerManualDodge(engine, boss, BossBattle::WAIT_MS + 100));
-    assert(gameplay.triggerManualDodge(engine, boss, BossBattle::WAIT_MS * 2 + 50));
-    assert(boss.dodgeSuccess && boss.playerShield == 3 && engine.pet.fish == 7);
+    assert(!gameplay.triggerManualDodge(boss, 0));
+    assert(!gameplay.updateLightDodge(boss, 1200, 0));
+    assert(!gameplay.updateLightDodge(boss, reverse ? 1439 : 961, BossBattle::WAIT_MS));
+    assert(gameplay.updateLightDodge(boss, reverse ? 1440 : 960, BossBattle::WAIT_MS + 50));
+    assert(boss.dodgeSuccess && boss.playerShield == 3 && engine.pet.fish == 5);
+    assert(!gameplay.triggerManualDodge(boss, BossBattle::WAIT_MS + 100));
+    assert(gameplay.triggerManualDodge(boss, BossBattle::WAIT_MS * 2 + 50));
+    assert(boss.dodgeSuccess && boss.playerShield == 3 && engine.pet.fish == 5);
     gameplay.v35.lightDarkAdc = gameplay.v35.lightBrightAdc + 39;
     assert(gameplay.normalizedLightDarkness(1200) == -1);
   }
@@ -155,21 +155,14 @@ static void testV35RewardsAndCalendar() {
   assert(!gameplay.buyStreakShield(engine));
   engine.pet.fish = 100;
   assert(gameplay.buyStreakShield(engine) && gameplay.buyStreakShield(engine));
-  assert(!gameplay.buyStreakShield(engine) && engine.pet.fish == 50);
-  assert(gameplay.recordDailyCompletion(4, 20000) && gameplay.v35.streakDays == 1);
-  assert(!gameplay.recordDailyCompletion(4, 20000));
-  assert(gameplay.recordDailyCompletion(5, 20001) && gameplay.v35.streakDays == 2);
-  assert(gameplay.recordDailyCompletion(6, 20004) && gameplay.v35.streakDays == 5);
-  assert(gameplay.v35.streakShields == 0 && gameplay.v35.bestStreak == 5);
-  assert(gameplay.recordDailyCompletion(8, 20006) && gameplay.v35.streakDays == 1);
-  assert(gameplay.v35.bestStreak == 5);
+  assert(!gameplay.buyStreakShield(engine) && engine.pet.fish == 40);
 
-  assert(gameplay.grantMiniFish(engine, 7) == 7);
-  assert(gameplay.grantMiniFish(engine, 8) == 3);
-  assert(gameplay.grantMiniFish(engine, 1) == 0 && engine.pet.fish == 60);
+  GrowthSaveV36 growth;
+  assert(gameplay.grantMiniFish(engine, growth, 7) == 5);
+  assert(gameplay.grantMiniFish(engine, growth, 1) == 0 && engine.pet.fish == 45);
   gameplay.v35.dailyMiniFish = 0;
   engine.pet.fish = UINT16_MAX - 2;
-  assert(gameplay.grantMiniFish(engine, 7) == 2 && gameplay.miniFishRemaining() == 8);
+  assert(gameplay.grantMiniFish(engine, growth, 7) == 2 && gameplay.miniFishRemaining() == 3);
 
   constexpr uint32_t boundary = 20000 * 86400u - 4 * 3600;
   assert(!gameplay.advanceCalendarDay(engine, boundary - 1));
@@ -205,16 +198,16 @@ static void testBoss() {
   assert(battle.currentWord() == 7);
   for (uint8_t i = 0; i < 5; ++i) assert(battle.words[i] == 7 - i);
   assert(!gameplay.startBoss(engine, battle, 0));
-  assert(!gameplay.updateLightDodge(engine, battle, 1000, 0));
+  assert(!gameplay.updateLightDodge(battle, 1000, 0));
   battle.update(6999);
   assert(battle.phase == BOSS_WAITING);
   battle.update(7000);
   assert(battle.phase == BOSS_CHARGING && battle.chargeElapsedMs(7250) == 250);
-  assert(!gameplay.updateLightDodge(engine, battle, 650, 7250));
-  assert(gameplay.updateLightDodge(engine, battle, 649, 7290));
+  assert(!gameplay.updateLightDodge(battle, 650, 7250));
+  assert(gameplay.updateLightDodge(battle, 649, 7290));
   assert(battle.dodgeSuccess && battle.phase == BOSS_WAITING && battle.playerShield == 3);
-  assert(engine.pet.fish == 6);
-  assert(!gameplay.updateLightDodge(engine, battle, 649, 7300) && engine.pet.fish == 6);
+  assert(engine.pet.fish == 5);
+  assert(!gameplay.updateLightDodge(battle, 649, 7300) && engine.pet.fish == 5);
   battle.update(14290);
   assert(battle.phase == BOSS_CHARGING && !battle.dodgeSuccess);
   assert(gameplay.submitBossAnswer(engine, battle, false, 14500) == BOSS_CHARGING);
@@ -225,34 +218,34 @@ static void testBoss() {
     gameplay.submitBossAnswer(engine, battle, true, now);
   }
   assert(battle.phase == BOSS_WON && battle.bossHp == 0 && battle.chestDropped);
-  assert(gameplay.save.bossWins == 1 && gameplay.save.lastBossDay == 7 && engine.pet.fish == 14);
+  assert(gameplay.save.bossWins == 1 && gameplay.save.lastBossDay == 7 && engine.pet.fish == 20);
   assert(!gameplay.isBossReady(engine) && gameplay.submitBossAnswer(engine, battle, true, 17000) == BOSS_WON);
-  assert(gameplay.claimBossChest(engine, battle, zero) == (GameplayV3::CHEST_DECO_FLAG | DECO_BOOKSHELF));
+  assert(gameplay.claimBossChest(battle, zero) == (GameplayV3::CHEST_DECO_FLAG | DECO_BOOKSHELF));
   assert(gameplay.save.chestsOpened == 1 && !battle.chestDropped);
-  assert(gameplay.claimBossChest(engine, battle, zero) == 0 && engine.pet.fish == 14);
+  assert(gameplay.claimBossChest(battle, zero) == 0 && engine.pet.fish == 20);
 
   assert(gameplay.startBoss(engine, battle, 0, randomWord, true) && !battle.weekly());
   for (uint8_t i = 0; i < 5; ++i) gameplay.submitBossAnswer(engine, battle, true, i);
   assert(battle.phase == BOSS_WON && !battle.chestDropped && gameplay.save.bossWins == 1);
-  assert(engine.pet.fish == 14);
+  assert(engine.pet.fish == 20);
 
   engine.day.studyDay = 14;
   assert(gameplay.isBossReady(engine) && gameplay.startBoss(engine, battle, UINT32_MAX - 4000));
-  assert(!gameplay.updateLightDodge(engine, battle, 600, UINT32_MAX - 4000));
-  assert(gameplay.updateLightDodge(engine, battle, 349, 3000));  // millis() wrapped during the wait
-  assert(engine.pet.fish == 15);
-  gameplay.exitBoss(engine, battle);
+  assert(!gameplay.updateLightDodge(battle, 600, UINT32_MAX - 4000));
+  assert(gameplay.updateLightDodge(battle, 349, 3000));  // millis() wrapped during the wait
+  assert(engine.pet.fish == 20);
+  gameplay.exitBoss(battle);
   assert(battle.phase == BOSS_IDLE && gameplay.isBossReady(engine));
 
   assert(gameplay.startBoss(engine, battle, 0));
-  assert(!gameplay.updateLightDodge(engine, battle, 551, 0));
-  assert(gameplay.updateLightDodge(engine, battle, 349, 7000));  // also below the absolute threshold
-  assert(engine.pet.fish == 16);
-  gameplay.exitBoss(engine, battle);
+  assert(!gameplay.updateLightDodge(battle, 551, 0));
+  assert(gameplay.updateLightDodge(battle, 349, 7000));  // also below the absolute threshold
+  assert(engine.pet.fish == 20);
+  gameplay.exitBoss(battle);
 
   assert(gameplay.startBoss(engine, battle, 0));
-  assert(!gameplay.updateLightDodge(engine, battle, 100, 0));
-  assert(!gameplay.updateLightDodge(engine, battle, 100, 7000));
+  assert(!gameplay.updateLightDodge(battle, 100, 0));
+  assert(!gameplay.updateLightDodge(battle, 100, 7000));
   assert(gameplay.submitBossAnswer(engine, battle, true, 9500) == BOSS_WAITING);
   assert(battle.playerShield == 2 && battle.bossHp == 4);  // attack lands at the exact deadline
   battle.update(19000);
@@ -270,7 +263,7 @@ static void testBoss() {
     assert(battle.words[i] >= 7 && battle.words[i] <= 12);
     for (uint8_t j = 1; j < i; ++j) assert(battle.words[j] != battle.words[i]);
   }
-  gameplay.exitBoss(engine, battle);
+  gameplay.exitBoss(battle);
   engine.reset(1);
   assert(gameplay.startBoss(engine, battle, 0, nullptr, true));
   for (auto word : battle.words) assert(word == 0);
@@ -347,15 +340,15 @@ static void testShopChestAndCodex() {
     assert(gameplay.buyOrToggleDeco(engine, i, bought) && !bought && !(gameplay.save.decoEquipped & bit));
     assert(gameplay.buyOrToggleDeco(engine, i, bought) && !bought && (gameplay.save.decoEquipped & bit));
   }
-  assert(gameplay.openGoldenChest(engine, zero) == 4);  // all owned
+  assert(gameplay.openGoldenChest(zero) == 0);  // all owned
   gameplay.save.decoOwned &= ~DECO_FISHTANK;
   gameplay.save.decoEquipped &= ~DECO_FISHTANK;
-  assert(gameplay.openGoldenChest(engine, nullptr) == 4 && engine.pet.fish == 8);
-  assert(gameplay.openGoldenChest(engine, thirtyFive) == 4 && engine.pet.fish == 12);
-  assert(gameplay.openGoldenChest(engine, thirtyFour) == (GameplayV3::CHEST_DECO_FLAG | DECO_FISHTANK));
+  assert(gameplay.openGoldenChest(nullptr) == 0 && engine.pet.fish == 0);
+  assert(gameplay.openGoldenChest(thirtyFive) == 0 && engine.pet.fish == 0);
+  assert(gameplay.openGoldenChest(thirtyFour) == (GameplayV3::CHEST_DECO_FLAG | DECO_FISHTANK));
   assert(gameplay.save.decoOwned & DECO_FISHTANK);
   assert(!(gameplay.save.decoEquipped & DECO_FISHTANK));
-  assert(gameplay.openGoldenChest(engine, four) == 8 && engine.pet.fish == 20);
+  assert(gameplay.openGoldenChest(four) == 0 && engine.pet.fish == 0);
   assert(gameplay.save.chestsOpened == 5);
 
   for (uint16_t index : {0, 7, 8, 1023}) {

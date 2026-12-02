@@ -245,6 +245,19 @@ public:
     fb[y * SCREEN_W + x] = swap16(color);
   }
 
+  void drawLine(int x0, int y0, int x1, int y1, uint16_t color) {
+    const int dx = abs(x1 - x0), dy = -abs(y1 - y0);
+    const int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int error = dx + dy;
+    while (true) {
+      pixel(x0, y0, color);
+      if (x0 == x1 && y0 == y1) break;
+      const int twice = 2 * error;
+      if (twice >= dy) { error += dy; x0 += sx; }
+      if (twice <= dx) { error += dx; y0 += sy; }
+    }
+  }
+
   void hline(int x, int y, int w, uint16_t color) {
     x += offsetX;
     y += offsetY;

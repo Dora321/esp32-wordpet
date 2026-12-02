@@ -73,16 +73,12 @@ static_assert(sizeof(ExpeditionItem) == 6, "Expedition flags must fit in one byt
 struct ExpeditionSummary {
   uint16_t answered, correct, promoted, newLearned, monstersDefeated, fishEarned, expEarned;
   bool wasGolden;
-  bool evolved;
-  uint8_t prevStage, newStage;
 };
 
 struct AnswerOutcome {
   bool correct;
   bool monsterDefeated;
   bool promoted;
-  bool evolved;
-  uint8_t prevStage, newStage;
   uint16_t fishGained, expGained;
   uint8_t combo;
   bool comboBroken;
@@ -140,8 +136,6 @@ public:
   uint8_t queuedForQuizBits[BITMAP_BYTES]{};
   uint8_t newStudiedToday = 0;
   uint8_t earlyCorrectCounter = 0;
-  uint8_t miniFishCapRemaining = UINT8_MAX;
-  uint16_t extraBox2 = 0, extraBox4 = 0, extraBox5 = 0;
 
   ExpeditionItem items[WP_MAX_WORDS]{};
   ExpeditionSummary summary{};
@@ -161,8 +155,6 @@ public:
     std::fill_n(queuedForQuizBits, BITMAP_BYTES, 0);
     newStudiedToday = 0;
     earlyCorrectCounter = 0;
-    miniFishCapRemaining = UINT8_MAX;
-    extraBox2 = extraBox4 = extraBox5 = 0;
     startSession(IDLE, count);
   }
 
@@ -301,6 +293,9 @@ public:
     if (mode == FLASHCARDS && ++itemIndex == itemCount) mode = IDLE;
   }
 
+  void seedCombo(uint8_t combo) { combo_ = combo; }
+  uint8_t combo() const { return combo_; }
+
   void cancelExpedition() {
     mode = IDLE;
     expeditionFinished = false;
@@ -320,8 +315,7 @@ public:
 
   AnswerOutcome submitAnswer(bool correct, QuestionType type, bool isDontKnow = false) {
     AnswerOutcome result{};
-    result.prevStage = result.newStage = pet.stage;
-    if (mode != DAILY_EXPEDITION && mode != FREE_PRACTICE) return result;
+    if ((mode != DAILY_EXPEDITION && mode != FREE_PRACTICE) || !currentItem()) return result;
 
     ExpeditionItem& item = *currentItem();
     if (item.isNew && type != currentQuestionType()) return result;
@@ -358,32 +352,16 @@ public:
       if (item.isNew) ++newStudiedToday;
       updateWord(item.wordIdx, correct, type, result);
       if (correct) grantStudyReward(item.isNew, result);
-    } else if (correct && !eligible && !item.isRequeue) {
-      if (++earlyCorrectCounter == 3) {
-        earlyCorrectCounter = 0;
-        if (miniFishCapRemaining) {
-          result.fishGained = grantCappedFish(1);
-          if (miniFishCapRemaining != UINT8_MAX) miniFishCapRemaining -= result.fishGained;
-        }
-      }
     }
 
     if (result.monsterDefeated) {
       ++summary.monstersDefeated;
       stat.monstersDefeated = addCapped<uint16_t>(stat.monstersDefeated, 1);
     }
-    if (eligible) result.fishGained = grantCappedFish(result.fishGained);
     summary.fishEarned = addCapped<uint16_t>(summary.fishEarned, result.fishGained);
     summary.expEarned = addCapped<uint16_t>(summary.expEarned, result.expGained);
     if ((!correct || result.monsterDefeated) && ++itemIndex == itemCount) completeSession();
     return result;
-  }
-
-  uint8_t evaluateStage() {
-    if (countWordsInBoxAtLeast(5) + extraBox5 >= 200) pet.stage = std::max<uint8_t>(pet.stage, 3);
-    else if (countWordsInBoxAtLeast(4) + extraBox4 >= 60) pet.stage = std::max<uint8_t>(pet.stage, 2);
-    else if (countWordsInBoxAtLeast(2) + extraBox2 >= 10) pet.stage = std::max<uint8_t>(pet.stage, 1);
-    return pet.stage;
   }
 
   uint16_t countWordsInBoxAtLeast(uint8_t minBox) const {
@@ -402,7 +380,7 @@ public:
     return count;
   }
 
-  uint16_t grantCappedFish(uint16_t amount) {
+  uint16_t grantBonusFish(uint16_t amount) {
     const uint16_t before = pet.fish;
     pet.fish = addCapped<uint16_t>(before, amount);
     return pet.fish - before;
@@ -446,7 +424,8 @@ public:
       }
       if (oldWrongs) words[i].lapses = std::min<uint8_t>(31, oldWrongs[i]);
     }
-    evaluateStage();
+    // Preserve the hatch threshold used when converting legacy mastery.
+    if (countWordsInBoxAtLeast(2) >= 10) pet.stage = 1;
   }
 
 private:
@@ -498,7 +477,6 @@ private:
     goldenClaimed_ = false;
     expeditionFinished = false;
     summary = {};
-    summary.prevStage = summary.newStage = pet.stage;
   }
 
   void addItem(uint16_t wordIdx, uint8_t hp, bool isNew, bool due) {
@@ -543,10 +521,7 @@ private:
       result.promoted = word.box > oldBox;
       if (result.promoted) ++summary.promoted;
       if (oldBox == 0) ++summary.newLearned;
-      result.newStage = evaluateStage();
-      result.evolved = result.newStage > result.prevStage;
-      if (result.evolved) summary.evolved = true;
-      summary.newStage = result.newStage;
+
     } else {
       word.box = oldBox > 2 ? oldBox - 2 : 1;
       word.dueDay = dueIn(oldBox == 0 ? 0 : 1);
@@ -556,7 +531,6 @@ private:
 
   void grantStudyReward(bool isNew, AnswerOutcome& result) {
     claimGolden();
-    result.fishGained = summary.wasGolden ? 2 : 1;
     result.expGained = isNew ? 20 : 12;
     uint32_t remaining = static_cast<uint32_t>(pet.exp) + result.expGained;
     while (pet.lv < std::numeric_limits<uint16_t>::max()) {
@@ -564,14 +538,14 @@ private:
       if (remaining < needed) break;
       remaining -= needed;
       ++pet.lv;
-      result.fishGained += 3;
+      if (pet.lv % 5 == 0) result.fishGained += grantBonusFish(10);
     }
     pet.exp = static_cast<uint16_t>(std::min<uint32_t>(remaining, std::numeric_limits<uint16_t>::max()));
   }
 
   void claimGolden() {
     if (summary.wasGolden && !goldenClaimed_) {
-      // Reserve the multiplier when its first reward is paid, even if the run is abandoned.
+      // Preserve the golden expedition presentation and daily charge.
       --day.goldenLeft;
       goldenClaimed_ = true;
     }

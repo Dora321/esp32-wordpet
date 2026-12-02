@@ -7,6 +7,7 @@
 // Compact, endian-safe, CRC32-verified full device backup format ("WPB1").
 // Captures 100% of PetSaveV2 + DaySaveV2 + StatSaveV2 + CfgSaveV2 + GameplaySaveV3 +
 // daily bitmaps + WordState[wordCount] + recent DayLogEntry[logCount].
+// WPB2 appends one versioned block containing the packed little-endian v35 and g35 saves.
 namespace wp_backup {
 
 static constexpr size_t HEADER_BYTES = 20;
@@ -14,19 +15,26 @@ static constexpr size_t FIXED_PAYLOAD_BYTES =
     11 + 17 + 12 + 4 + (18 + WordPetEngine::BITMAP_BYTES) +
     (WordPetEngine::BITMAP_BYTES * 2 + 2);  // = 448 bytes
 
-inline size_t backupSize(uint16_t wordCount, uint16_t logCount) {
+static constexpr uint8_t EXTENSION_VER = 1;
+static constexpr size_t EXTENSION_HEADER_BYTES = 3;
+static constexpr size_t EXTENSION_BYTES = EXTENSION_HEADER_BYTES + sizeof(GameplaySaveV35) + sizeof(GrowthSaveV36);
+static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "WPB2 packed saves require little endian");
+
+inline size_t backupSize(uint16_t wordCount, uint16_t logCount, bool extended = false) {
   return HEADER_BYTES + FIXED_PAYLOAD_BYTES +
          static_cast<size_t>(wordCount) * sizeof(WordState) +
-         static_cast<size_t>(logCount) * sizeof(DayLogEntry);
+         static_cast<size_t>(logCount) * sizeof(DayLogEntry) + (extended ? EXTENSION_BYTES : 0);
 }
 
 inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3& v3,
                               const DayLogRing& logs, uint32_t packCrc,
-                              uint8_t* out, size_t capacity) {
+                              uint8_t* out, size_t capacity, const GameplaySaveV35* v35 = nullptr,
+                              const GrowthSaveV36* growth = nullptr) {
   using namespace wp_storage_detail;
   const uint16_t wordCount = engine.vocabCount;
   const uint16_t logCount = static_cast<uint16_t>(logs.size());
-  const size_t total = backupSize(wordCount, logCount);
+  const bool extended = v35 && growth;
+  const size_t total = backupSize(wordCount, logCount, extended);
   if (!out || capacity < total || wordCount > WP_MAX_WORDS) return 0;
 
   uint8_t* p = out + HEADER_BYTES;
@@ -98,9 +106,17 @@ inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3&
     *p++ = e.promoted;
   }
 
+  if (extended) {
+    *p++ = EXTENSION_VER;
+    writeLe16(p, EXTENSION_BYTES - EXTENSION_HEADER_BYTES);
+    p += 2;
+    std::memcpy(p, v35, sizeof(*v35));
+    std::memcpy(p + sizeof(*v35), growth, sizeof(*growth));
+  }
+
   const uint32_t payloadLen = static_cast<uint32_t>(total - HEADER_BYTES);
   const uint32_t payloadCrc = wpCrc32(out + HEADER_BYTES, payloadLen);
-  std::memcpy(out, "WPB1", 4);
+  std::memcpy(out, extended ? "WPB2" : "WPB1", 4);
   writeLe16(out + 4, wordCount);
   writeLe32(out + 6, packCrc);
   writeLe16(out + 10, logCount);
@@ -111,10 +127,13 @@ inline size_t serializeBackup(const WordPetEngine& engine, const GameplaySaveV3&
 
 inline bool deserializeBackup(const uint8_t* data, size_t size,
                               uint16_t currentWordCount, uint32_t currentPackCrc,
-                              WordPetEngine& engine, GameplaySaveV3& v3, DayLogRing& logs) {
+                              WordPetEngine& engine, GameplaySaveV3& v3, DayLogRing& logs,
+                              GameplaySaveV35* v35 = nullptr, GrowthSaveV36* growth = nullptr,
+                              bool* hasExtension = nullptr) {
   using namespace wp_storage_detail;
   if (!data || size < HEADER_BYTES + FIXED_PAYLOAD_BYTES) return false;
-  if (std::memcmp(data, "WPB1", 4) != 0) return false;
+  const bool extended = std::memcmp(data, "WPB2", 4) == 0;
+  if (!extended && std::memcmp(data, "WPB1", 4) != 0) return false;
   const uint16_t wordCount = readLe16(data + 4);
   const uint32_t packCrc = readLe32(data + 6);
   const uint16_t logCount = readLe16(data + 10);
@@ -122,8 +141,22 @@ inline bool deserializeBackup(const uint8_t* data, size_t size,
   const uint32_t payloadCrc = readLe32(data + 16);
 
   if (wordCount == 0 || wordCount > WP_MAX_WORDS || logCount > DayLogRing::FILE_CAPACITY) return false;
-  if (size != backupSize(wordCount, logCount) || payloadLen != size - HEADER_BYTES) return false;
+  if (size != backupSize(wordCount, logCount, extended) || payloadLen != size - HEADER_BYTES) return false;
   if (wpCrc32(data + HEADER_BYTES, payloadLen) != payloadCrc) return false;
+
+  if (extended) {
+    const uint8_t* ext = data + size - EXTENSION_BYTES;
+    if (ext[0] != EXTENSION_VER || readLe16(ext + 1) != EXTENSION_BYTES - EXTENSION_HEADER_BYTES) return false;
+    ext += EXTENSION_HEADER_BYTES;
+    GrowthSaveV36 restored;
+    std::memcpy(&restored, ext + sizeof(GameplaySaveV35), sizeof(restored));
+    if (ext[0] != 1 || !wp_growth::validSave(restored)) return false;
+    if (v35) std::memcpy(v35, ext, sizeof(*v35));
+    if (growth) *growth = restored;
+  } else if (growth) {
+    *growth = {};
+  }
+  if (hasExtension) *hasExtension = extended;
 
   // All header + full payload CRC32 checks passed above; apply directly in-place
   // (avoids allocating a ~15KB WordPetEngine temporary on ESP32's 8KB loopTask stack!).
